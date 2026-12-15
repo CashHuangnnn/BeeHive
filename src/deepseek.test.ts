@@ -1,0 +1,56 @@
+import { strict as assert } from "assert"
+import { createDeepSeekModel } from "./deepseek"
+import { runTurn } from "./loop"
+
+async function test() {
+  // 模拟 HTTP 层，验证完整的两次请求。测试不会联网。
+  const call = { id: "call_42", type: "function", function: { name: "get_time", arguments: "{}" } }
+  const tools = new Map([["get_time", { description: "查时间", run: async () => "12:34:56" }]])
+  const requests: object[] = []
+  const model = createDeepSeekModel("test-only", async (_, body) => {
+    requests.push(body)
+    if (requests.length === 1) {
+      return { choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [call] } }] }
+    }
+    return { choices: [{ finish_reason: "stop", message: { content: "现在是 12:34:56。" } }] }
+  })
+  const history = await runTurn("几点？", model, tools)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(history[3], { type: "answer", text: "现在是 12:34:56。" })
+  assert.deepEqual(requests[0], {
+    model: "deepseek-flash", thinking: { type: "disabled" }, max_tokens: 512,
+    messages: [{ role: "user", content: "几点？" }],
+    tools: [{
+      type: "function",
+      function: {
+        name: "get_time", description: "查时间",
+        parameters: { type: "object", properties: {}, additionalProperties: false },
+      },
+    }],
+  })
+  assert.deepEqual(requests[1], {
+    ...requests[0],
+    messages: [
+      { role: "user", content: "几点？" },
+      { role: "assistant", content: null, tool_calls: [call] },
+      { role: "tool", tool_call_id: "call_42", content: "12:34:56" },
+    ],
+  })
+
+  assert.throws(() => createDeepSeekModel(undefined), /DEEPSEEK_API_KEY/)
+  const invalidArgs = { ...call, function: { name: "get_time", arguments: '{"x":1}' } }
+  const invalid = createDeepSeekModel("test-only", async () => ({
+    choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [invalidArgs] } }],
+  }))
+  await assert.rejects(runTurn("几点？", invalid, tools), /无参数工具/)
+  const truncated = createDeepSeekModel("test-only", async () => ({
+    choices: [{ finish_reason: "length", message: { content: "未完成" } }],
+  }))
+  await assert.rejects(runTurn("你好", truncated, tools), /length/)
+  console.log("DeepSeek 离线测试通过，覆盖工具回传、缺少密钥、非法参数和回答截断")
+}
+
+test().catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})

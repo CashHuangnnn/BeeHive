@@ -1,0 +1,19 @@
+{
+  "name": "beehive",
+  "private": true,
+  "scripts": {
+    "web": "tsc && node dist/server.js",
+    "start": "tsc && node dist/demo.js",
+    "deepseek": "tsc && node dist/demo.js --deepseek",
+    "mock": "tsc && node dist/demo.js --mock",
+    "test": "tsc && node dist/config.test.js && node dist/loop.test.js && node dist/deepseek.test.js && node dist/web.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "16.18.126",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "lucide": "0.468.0",
+    "markdown-it": "14.3.4"
+  }
+}
