@@ -372,6 +372,28 @@ textarea::placeholder {
 #toolMenu {
   bottom: calc(100% + 10px);
   left: 0;
+  width: min(344px, 82vw);
+  max-height: min(450px, 48dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#toolMenu span { overflow-wrap: anywhere; }
+#toolMenu .cc06Header { border-top: 1px solid var(--line); padding-top: 10px; }
+#toolMenu .cc06Header small { margin-top: 5px; }
+#cc06Inputs {
+  position: sticky;
+  bottom: -6px;
+  padding: 6px 10px 10px;
+  border-top: 1px solid var(--line);
+  background: white;
+}
+#cc06Inputs label { padding: 4px 0; font-size: 13px; }
+#cc06Inputs input[type="password"] {
+  width: 53%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
 }
 #toolMenu label {
   display: flex;
@@ -380,7 +402,8 @@ textarea::placeholder {
   padding: 10px;
   cursor: pointer;
 }
-#toolMenu input {
+#toolMenu input[type="checkbox"] {
+  flex: none;
   margin-left: auto;
   width: 18px;
   height: 18px;
@@ -697,6 +720,11 @@ summary::-webkit-details-marker {
   width: 15px;
   height: 15px;
 }
+.inlineTool code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .inlineTool .good {
   color: var(--green);
 }
@@ -890,6 +918,18 @@ summary::-webkit-details-marker {
   color: #686b64;
   font-size: 13px;
   margin-top: 8px;
+}
+.traceId {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #686b64;
+  padding: 4px 6px;
+  margin-left: -6px;
+  border-radius: 5px;
+}
+.traceId svg.lucide {
+  width: 13px;
+  height: 13px;
 }
 .metrics {
   display: flex;

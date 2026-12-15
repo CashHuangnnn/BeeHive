@@ -52,7 +52,7 @@
           </button>
           <div id="modeMenu" class="popover" hidden>
             <button data-mode="live"><b>DeepSeek Flash</b><small>在线 · 使用项目密钥</small></button>
-            <button data-mode="mock"><b>模拟模型</b><small>离线 · 测试本机时钟</small></button>
+            <button data-mode="mock"><b>模拟模型</b><small>不调用 DeepSeek，实际执行所选工具</small></button>
           </div>
         </div>
         <button id="toggleTrace" class="pill" aria-controls="inspector" aria-expanded="false">
@@ -110,15 +110,21 @@
                 aria-expanded="false"
                 aria-controls="toolMenu"
               >
-                <i data-lucide="wrench"></i><span id="toolCount">工具 1</span
+                <i data-lucide="wrench"></i><span id="toolCount">工具</span
                 ><i data-lucide="chevron-down"></i>
               </button>
               <div class="popover" id="toolMenu" hidden>
                 <span class="menuLabel">本地工具</span>
-                <label
-                  ><i data-lucide="clock-3"></i><span><b>get_time</b><small>读取本机时钟</small></span
-                  ><input type="checkbox" id="clock" checked
-                /></label>
+                <div id="toolList"></div>
+                <div id="cc06Inputs" hidden>
+                  <label id="idRow" hidden>测试证件号
+                    <input type="password" id="idNumber" inputmode="numeric" maxlength="16" placeholder="16 位模拟 NIK" autocomplete="off" />
+                  </label>
+                  <label id="otpRow" hidden>模拟验证码
+                    <input type="password" id="otp" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="off" />
+                  </label>
+                  <small>仅随本轮交给本机后端，请勿填入聊天正文。</small>
+                </div>
               </div>
             </div>
             <button id="send" aria-label="发送" title="发送 (Enter)" disabled>

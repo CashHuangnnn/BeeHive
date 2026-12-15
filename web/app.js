@@ -25,6 +25,7 @@ const statusText = { working: "运行中", done: "已完成", stopped: "已停�
 const narrow = matchMedia("(max-width: 820px)")
 const drawer = matchMedia("(max-width: 1030px)")
 const storageKey = "beehive.tab.v1"
+const cc06Names = new Set()
 let chats = [],
   current = null,
   selected = -1,
@@ -76,12 +77,28 @@ function toggleMenu(button, menu) {
   $(menu).hidden = !open
   $(button).setAttribute("aria-expanded", String(open))
 }
+function selectedTools() {
+  return Array.from($("toolList").querySelectorAll("input:checked"), input => input.value)
+}
+function resetCc06(all = false) {
+  $("idNumber").value = $("otp").value = ""
+  for (const box of $("toolList").querySelectorAll("[data-cc06]")) {
+    if (all || ["send_otp", "request_human_handoff"].includes(box.value)) box.checked = false
+  }
+  updateMode()
+}
 function updateMode() {
   $("mode").textContent = live ? "DeepSeek Flash" : "模拟模型"
   $("think").disabled = !live || Boolean(running)
   $("think").setAttribute("aria-pressed", String(thinking && live))
   $("think").title = live ? "显示 DeepSeek 返回的思考内容" : "模拟模型不提供深度思考"
-  $("toolCount").textContent = "工具 " + Number($("clock").checked)
+  const names = selectedTools()
+  $("toolCount").textContent = "工具 " + names.length
+  $("idRow").hidden = !names.includes("identify_customer")
+  $("otpRow").hidden = !names.includes("verify_otp")
+  $("cc06Inputs").hidden = $("idRow").hidden && $("otpRow").hidden
+  if ($("idRow").hidden) $("idNumber").value = ""
+  if ($("otpRow").hidden) $("otp").value = ""
   document
     .querySelectorAll("[data-mode]")
     .forEach((el) => el.classList.toggle("selected", (el.dataset.mode === "live") === live))
@@ -139,6 +156,7 @@ function renderNav() {
 function goTo(chat) {
   if (running) return toast("请先停止当前回答")
   current = chat
+  resetCc06(true)
   closeMenus()
   closeNav()
   autoSize("")
@@ -196,8 +214,9 @@ function renderTurn(t, i) {
   const lines = []
   for (const [index, e] of events.entries()) {
     if (e.kind === "tool") {
+      const args = Object.keys(e.args ?? {}).length ? JSON.stringify(e.args) : ""
       lines.push(
-        `<button class="inlineTool" data-trace="${i}" data-event="${index}">${icon("Wrench")}<code>${esc(e.name)}()</code> <span>${esc(e.value || (active ? "执行中" : "未完成"))}</span>${e.ms == null ? "" : '<span class="good">✓</span>'}${icon("ChevronRight")}</button>`,
+        `<button class="inlineTool" data-trace="${i}" data-event="${index}">${icon("Wrench")}<code>${esc(e.name)}(${esc(args)})</code> <span>${esc(e.value || (active ? "执行中" : "未完成"))}</span>${e.ms == null ? "" : '<span class="good">✓</span>'}${icon("ChevronRight")}</button>`,
       )
     } else {
       if (e.reasoning) {
@@ -255,9 +274,15 @@ function renderEvent(e, i, t) {
   let detail = line("开始偏移", "+" + Math.round(e.offset) + " ms")
   let sub
   if (tool) {
-    sub = incomplete ? "请求执行本机工具" : "调用成功"
+    sub = (e.source === "cc06" ? "MCP · CC06" : "本地工具") + (incomplete ? (active ? " · 调用中" : " · 未完成") : " · 调用成功")
     detail += line("调用 ID", e.callId) + block("输入参数", JSON.stringify(e.args, null, 2))
-    if (e.value !== undefined) detail += block("返回结果", JSON.stringify(e.value))
+    if (e.value !== undefined) {
+      let result = e.value
+      if (e.source === "cc06") {
+        try { result = JSON.stringify(JSON.parse(e.value), null, 2) } catch { /* 保留文本 */ }
+      }
+      detail += block("返回结果", result)
+    }
   } else {
     const usage = e.usage
     sub =
@@ -279,7 +304,7 @@ function renderEvent(e, i, t) {
       detail +=
         line("输入 / 输出", usage.input + " / " + usage.output + " tokens") +
         line("思考 tokens", usage.reasoning) +
-        line("请求 ID", usage.requestId)
+        line("模型请求 ID", usage.requestId)
     if (e.reasoning)
       detail += '<span class="dataLabel">思考过程</span><div class="reason">' + esc(e.reasoning) + "</div>"
     if (e.text) detail += block("模型输出", e.text)
@@ -308,6 +333,7 @@ function renderTrace() {
     <button class="icon" aria-label="下一轮" data-select="1" ${selected === turns().length - 1 ? "disabled" : ""}>${icon("ChevronRight")}</button>
     <span class="badge ${t.status}">${statusText[t.status]}</span></div>
     <div class="traceLabel" title="${esc(t.question)}">${esc(t.question)}</div>
+    ${t.traceId ? `<button class="traceId" data-log-id="${esc(t.traceId)}" aria-label="复制完整日志 ID" title="复制日志 ID · ${esc(t.traceId)}">日志 ID <code>${esc(t.traceId.slice(0, 8))}…${esc(t.traceId.slice(-4))}</code>${icon("Copy")}</button>` : ""}
     <div class="metrics">
       <div><small>总耗时</small><b id="duration">${esc(time(t.ms))}</b></div>
       <div><small>工具调用</small><b>${t.events.length - models.length} 次</b></div>
@@ -348,6 +374,7 @@ function receive(t, data) {
       if (selected === turns().length - 1) expanded.add(t.events.length)
       t.events.push({
         kind: "tool",
+        source: cc06Names.has(data.name) ? "cc06" : "native",
         step: data.step,
         name: data.name,
         callId: data.callId,
@@ -390,8 +417,12 @@ async function submit(question) {
     startedAt: new Date().toISOString(),
     mock: !live,
     thinking: live && thinking,
-    tools: $("clock").checked,
+    tools: selectedTools(),
   }
+  // 单独发送，不写入 t、sessionStorage 或下载的执行轨迹。
+  const idNumber = $("idNumber").value || undefined
+  const otp = $("otp").value || undefined
+  resetCc06()
   const controller = new AbortController()
   running = controller
   turns().push(t)
@@ -413,9 +444,10 @@ async function submit(question) {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-BeeHive": "chat" },
-      body: JSON.stringify({ question, prior, mock: t.mock, thinking: t.thinking, tools: t.tools }),
+      body: JSON.stringify({ question, prior, mock: t.mock, thinking: t.thinking, tools: t.tools, chatId: current.id, idNumber, otp }),
       signal: controller.signal,
     })
+    t.traceId = response.headers.get("X-Trace-Id")
     if (!response.body || !response.headers.get("Content-Type")?.includes("ndjson"))
       throw new Error("本地服务未响应，请检查服务连接")
     const reader = response.body.getReader()
@@ -493,7 +525,7 @@ $("think").onclick = () => {
   thinking = !thinking
   updateMode()
 }
-$("clock").onchange = updateMode
+$("toolList").onchange = updateMode
 $("modeButton").onclick = () => toggleMenu("modeButton", "modeMenu")
 $("toolButton").onclick = () => toggleMenu("toolButton", "toolMenu")
 $("newChat").onclick = () => goTo(null)
@@ -513,8 +545,8 @@ drawer.onchange = () => showTrace(!drawer.matches && !!current && tracePreferenc
 narrow.onchange = closeNav
 $("help").onclick = () =>
   dialog("使用指南", [
-    "选择 DeepSeek Flash 可在线对话。开启深度思考后，点击「思考过程」查看模型返回的内容。模拟模型仅用于离线测试。",
-    "问「现在几点了？」试试时钟工具。点击「执行轨迹」查看每步耗时、参数和结果，或下载本轮 JSON。",
+    "选择 DeepSeek Flash 可在线对话。模拟模型不会请求 DeepSeek，启用 CC06 后仍会调用本机服务。请只使用合成数据。",
+    "试试「上海现在几点？」或「2026-01-15 是星期几？」。在「工具」中分别开关，在「执行轨迹」中查看参数和结果。",
     "对话保存在当前标签页，刷新可恢复。每次发送会带上同一模型最近 12 轮成功记录。在线模式会将上下文发送至 DeepSeek。",
     "按 ⌘ / Ctrl + K 新建对话，Enter 发送，Shift + Enter 换行。",
   ])
@@ -538,7 +570,7 @@ document.addEventListener("click", (e) => {
   const d = button.dataset
   if (d.mode) {
     live = d.mode === "live"
-    updateMode()
+    resetCc06(true)
     closeMenus()
     $("question").focus()
   }
@@ -557,6 +589,7 @@ document.addEventListener("click", (e) => {
   if (d.prompt) submit(d.prompt)
   if (d.retry !== undefined) submit(turns()[Number(d.retry)].question)
   if (d.copy !== undefined) copy(turns()[Number(d.copy)].answer)
+  if (d.logId) copy(d.logId)
   if (d.code !== undefined) copy(button.parentElement.nextElementSibling.textContent)
   if (d.trace !== undefined) {
     selectTrace(Number(d.trace))
@@ -584,12 +617,19 @@ updateMode()
 fetch("/api/status")
   .then((r) => r.json())
   .then((status) => {
+    const row = tool => `
+      <label><span><b>${esc(tool.name)}</b><small>${esc(tool.description)}</small></span>
+        <input type="checkbox" value="${esc(tool.name)}" ${tool.source === "cc06" ? "data-cc06" : "checked"}>
+      </label>`
+    const cc06 = status.tools.filter(t => t.source === "cc06")
+    cc06.forEach(tool => cc06Names.add(tool.name))
+    $("toolList").innerHTML = status.tools.filter(t => t.source !== "cc06").map(row).join("") +
+      (cc06.length ? `<span class="menuLabel cc06Header">BumbleBee · CC06（${cc06.length}）<small>仅限模拟客户。发送验证码、转人工仅启用一轮。</small></span>` + cc06.map(row).join("") :
+        status.cc06Unavailable ? '<span class="menuLabel cc06Header">CC06 连接失败，请检查 Hub 后重启 BeeHive。</span>' : "")
     $("health").textContent = status.online ? "服务已连接" : "尚未配置密钥"
     $("healthDot").classList.toggle("ok", status.online)
-    if (!status.online) {
-      live = false
-      updateMode()
-    }
+    if (!status.online) live = false
+    updateMode()
   })
   .catch(() => {
     $("health").textContent = "本地服务不可用"

@@ -2,6 +2,8 @@ import { request } from "https"
 import type { IncomingMessage } from "http"
 import { readStream, type StreamOptions } from "./stream"
 import type { Message, Model, Reply } from "./loop"
+import { AgentError } from "./errors"
+import type { ToolArgs } from "./tools"
 
 // BeeHive 的历史记录 → DeepSeek Chat Completions 的消息。
 function toMessage(message: Message, thinking: boolean) {
@@ -23,7 +25,7 @@ function toMessage(message: Message, thinking: boolean) {
           {
             id: message.callId,
             type: "function",
-            function: { name: message.name, arguments: "{}" },
+            function: { name: message.name, arguments: JSON.stringify(message.args ?? {}) },
           },
         ],
       }
@@ -47,7 +49,19 @@ export type Completion = {
   }[]
 }
 
-// DeepSeek 返回值 → 循环认识的两种动作。先只支持单个无参数工具。
+// 等流式分片拼好再解析。这里只校验协议，具体工具的参数由运行层校验。
+function parseArguments(raw: unknown): ToolArgs {
+  if (typeof raw === "string") {
+    try {
+      const args = JSON.parse(raw)
+      if (args !== null && typeof args === "object" && !Array.isArray(args)) return args
+    } catch {
+      // JSON.parse 的异常可能带有原始参数，不向外转发。
+    }
+  }
+  throw new AgentError("INVALID_TOOL_ARGS", "模型的工具参数必须是完整的 JSON 对象")
+}
+
 function toReply(response: Completion): Reply {
   const choice = response?.choices?.[0]
   if (!choice?.message) throw new Error("DeepSeek 未返回消息")
@@ -57,7 +71,7 @@ function toReply(response: Completion): Reply {
     return { type: "answer", text: content, ...extra }
   }
   if (choice.finish_reason !== "tool_calls") {
-    throw new Error(`DeepSeek 没有完成回答（${choice.finish_reason}）`)
+    throw new AgentError("MODEL_INCOMPLETE", `DeepSeek 没有完成回答（${choice.finish_reason}）`)
   }
   if (!Array.isArray(calls) || calls.length !== 1) throw new Error("当前每一步只支持一个工具调用")
   const call = calls[0]
@@ -70,13 +84,11 @@ function toReply(response: Completion): Reply {
   ) {
     throw new Error("DeepSeek 工具调用缺少有效的 ID 或名称")
   }
-  if (typeof call.function.arguments !== "string" || !/^\s*\{\s*\}\s*$/.test(call.function.arguments)) {
-    throw new Error("当前只支持无参数工具，已拒绝执行")
-  }
   return {
     type: "tool_call",
     name: call.function.name,
     callId: call.id,
+    args: parseArguments(call.function.arguments),
     ...(content ? { text: content } : {}),
     ...extra,
   }
@@ -88,7 +100,7 @@ export function createDeepSeekModel(
   options?: StreamOptions,
 ): Model {
   const apiKey = key?.trim()
-  if (!apiKey) throw new Error("请在 .env.local 或环境变量中设置 DEEPSEEK_API_KEY，离线演示用 npm run mock")
+  if (!apiKey) throw new AgentError("MODEL_CONFIG", "请在 .env.local 或环境变量中设置 DEEPSEEK_API_KEY，离线演示用 npm run mock")
   return async (history, tools) => {
     const thinking = options?.thinking ?? false
     const response = await send(
@@ -102,12 +114,9 @@ export function createDeepSeekModel(
         messages: history.map((message) => toMessage(message, thinking)),
         ...(tools.length
           ? {
-              tools: tools.map((tool) => ({
+              tools: tools.map(({ name, description, inputSchema }) => ({
                 type: "function",
-                function: {
-                  ...tool,
-                  parameters: { type: "object", properties: {}, additionalProperties: false },
-                },
+                function: { name, description, parameters: inputSchema },
               })),
             }
           : {}),
@@ -131,7 +140,7 @@ async function postCompletion(apiKey: string, body: object, options?: StreamOpti
       (res) => {
         if (res.statusCode !== 200) {
           res.resume()
-          reject(new Error(`DeepSeek 请求失败（HTTP ${res.statusCode}）`))
+          reject(new AgentError("MODEL_HTTP", `DeepSeek 请求失败（HTTP ${res.statusCode}）`, res.statusCode))
           return
         }
         res.setEncoding("utf8")
@@ -139,7 +148,7 @@ async function postCompletion(apiKey: string, body: object, options?: StreamOpti
       },
     )
     req.on("error", reject)
-    req.setTimeout(options ? 90_000 : 30_000, () => req.destroy(new Error("DeepSeek 请求超时")))
+    req.setTimeout(options ? 90_000 : 30_000, () => req.destroy(new AgentError("MODEL_TIMEOUT", "DeepSeek 请求超时")))
     req.end(JSON.stringify(body))
   })
   if (options) return readStream(response, options.emit)

@@ -1,24 +1,24 @@
 import { performance } from "perf_hooks"
+import { AgentError } from "./errors"
+import { describeTools, executeTool, type ToolCall, type ToolEvent, type ToolInfo, type ToolRegistry } from "./tools"
+export type { Tool } from "./tools"
 
 // 第一版每一步只允许模型选择一个动作。
 export type Reply =
   | { type: "answer"; text: string; reasoning?: string }
-  | { type: "tool_call"; name: string; callId: string; reasoning?: string; text?: string }
+  | ({ type: "tool_call"; reasoning?: string; text?: string } & ToolCall)
 
 export type Message =
   | { type: "user"; text: string }
   | Reply
   | { type: "tool_result"; name: string; callId: string; value: string }
 
-type ToolInfo = { name: string; description: string }
 export type Model = (history: readonly Message[], tools: readonly ToolInfo[]) => Promise<Reply>
-export type Tool = { description: string; run: () => Promise<string> }
 
-type LoopEvent =
+export type LoopEvent =
   | { type: "model_start"; step: number; messages: number; tools: string[] }
   | { type: "model_end"; step: number; ms: number; action: Reply["type"] }
-  | { type: "tool_start"; step: number; name: string; callId: string; args: object }
-  | { type: "tool_end"; step: number; callId: string; value: string; ms: number }
+  | ToolEvent
 
 type TurnOptions = {
   prior?: readonly Message[]
@@ -29,7 +29,7 @@ type TurnOptions = {
 export async function runTurn(
   question: string,
   model: Model,
-  tools: ReadonlyMap<string, Tool>,
+  tools: ToolRegistry,
   maxSteps = 4,
   options: TurnOptions = {},
 ): Promise<Message[]> {
@@ -38,8 +38,7 @@ export async function runTurn(
   }
   const { prior = [], onEvent, signal } = options
   const history: Message[] = [...prior, { type: "user", text: question }]
-  // 模型只收到名称和说明。执行函数留在本地。
-  const available = Array.from(tools, ([name, tool]) => ({ name, description: tool.description }))
+  const available = describeTools(tools)
 
   for (let step = 1; step <= maxSteps; step++) {
     if (signal?.aborted) throw new Error("已停止生成")
@@ -51,19 +50,12 @@ export async function runTurn(
     history.push(reply)
     if (reply.type === "answer") return history.slice(prior.length)
 
-    // 模型只能请求工具，实际能执行哪些工具由调用方决定。
-    const tool = tools.get(reply.name)
-    if (!tool) throw new Error(`未授权的工具：${reply.name}`)
     // 工具结果还需要一次模型调用才能变成回答。最后一步不再启动工具。
     if (step === maxSteps) break
-
-    const toolStart = performance.now()
-    onEvent?.({ type: "tool_start", step, name: reply.name, callId: reply.callId, args: {} })
-    const value = await tool.run()
-    onEvent?.({ type: "tool_end", step, callId: reply.callId, value, ms: performance.now() - toolStart })
+    const value = await executeTool(tools, reply, { step, signal, onEvent })
     // 下一步调用模型时，它就能看到这次工具返回的值。
     history.push({ type: "tool_result", name: reply.name, callId: reply.callId, value })
   }
 
-  throw new Error(`达到步数上限（${maxSteps}），仍未得到最终回答`)
+  throw new AgentError("STEP_LIMIT", `达到步数上限（${maxSteps}），仍未得到最终回答`)
 }

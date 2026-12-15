@@ -2,6 +2,7 @@ import { strict as assert } from "assert"
 import { createDeepSeekModel } from "./deepseek"
 import { runTurn, type Message } from "./loop"
 import { readStream } from "./stream"
+import { calendarTools } from "./calendar"
 
 async function* fragmented(frames: object[], complete = true) {
   const data =
@@ -20,9 +21,10 @@ async function test() {
   const first = [
     part({ reasoning_content: "r1" }),
     part({
-      tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: "get_", arguments: "{" } }],
+      tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: "get_", arguments: '{"time' } }],
     }),
-    part({ tool_calls: [{ index: 0, function: { name: "time", arguments: "}" } }] }, "tool_calls"),
+    part({ tool_calls: [{ index: 0, function: { name: "time", arguments: 'Zone":"Asia/' } }] }),
+    part({ tool_calls: [{ index: 0, function: { arguments: 'Shanghai"}' } }] }, "tool_calls"),
   ]
   const second = [
     part({ content: "12" }),
@@ -45,15 +47,17 @@ async function test() {
       },
     },
   )
-  const tools = new Map([["get_time", { description: "时钟", run: async () => "12:00" }]])
+  const tools = calendarTools(() => new Date("2026-01-15T04:00:00Z"))
   const result = await runTurn("几点？", model, tools, 4, {
     prior,
     onEvent(event) {
       events.push(event.type)
+      if (event.type === "tool_start") assert.deepEqual(event.args, { timeZone: "Asia/Shanghai" })
     },
   })
   assert.equal(prior.length, 2)
   assert.equal(result.length, 4)
+  assert.deepEqual(result[2], { type: "tool_result", name: "get_time", callId: "t1", value: "12:00:00" })
   assert.deepEqual(result[3], { type: "answer", text: "12:00" })
   assert.deepEqual(events, [
     "model_start",
@@ -67,9 +71,15 @@ async function test() {
     "usage",
     "model_end",
   ])
-  const req = requests[1] as { messages: Record<string, string>[] }
+  const firstBody = requests[0] as { tools: { function: { name: string; parameters: object } }[] }
+  assert.deepEqual(firstBody.tools.map(t => t.function.name), ["get_time", "get_weekday"])
+  assert.deepEqual(firstBody.tools[0].function.parameters, tools.get("get_time")!.inputSchema)
+  const req = requests[1] as { messages: Record<string, unknown>[] }
   assert.equal(req.messages[1].reasoning_content, "r0")
   assert.equal(req.messages[3].reasoning_content, "r1")
+  assert.deepEqual(req.messages[3].tool_calls, [{
+    id: "t1", type: "function", function: { name: "get_time", arguments: '{"timeZone":"Asia/Shanghai"}' },
+  }])
   assert.equal(req.messages[4].tool_call_id, "t1")
   assert(!JSON.stringify(requests).includes("test-only"))
   await assert.rejects(
@@ -79,6 +89,10 @@ async function test() {
   await assert.rejects(
     readStream(fragmented([part({ tool_calls: [{ index: 1 }] })]), () => {}),
     /每一步/,
+  )
+  await assert.rejects(
+    readStream(fragmented([part({ tool_calls: [{ index: 0, function: { arguments: [] } }] })]), () => {}),
+    { code: "INVALID_TOOL_ARGS" },
   )
   const abort = new AbortController()
   let called = false

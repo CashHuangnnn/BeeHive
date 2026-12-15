@@ -1,6 +1,7 @@
 import type { Completion } from "./deepseek"
+import { AgentError } from "./errors"
 
-type ProviderEvent =
+export type ProviderEvent =
   | { type: "delta"; field: "reasoning" | "text"; value: string }
   | { type: "usage"; input: number; output: number; reasoning: number; requestId?: string }
 
@@ -25,12 +26,12 @@ export async function readStream(
       if (!line.startsWith("data:")) continue
       const data = line.slice(5).trim()
       if (data === "[DONE]") {
-        if (!choice.finish_reason) throw new Error("模型流缺少结束标记")
+        if (!choice.finish_reason) throw new AgentError("STREAM_INTERRUPTED", "模型流缺少结束标记")
         return { choices: [choice] }
       }
       if (!data) continue
       const frame = JSON.parse(data)
-      if (frame.error) throw new Error("模型服务中断了本次请求")
+      if (frame.error) throw new AgentError("STREAM_INTERRUPTED", "模型服务中断了本次请求")
       const part = frame.choices?.[0]
       if (part?.finish_reason) choice.finish_reason = part.finish_reason
       const delta = part?.delta
@@ -49,7 +50,11 @@ export async function readStream(
         call.id += fragment.id ?? ""
         call.type = fragment.type ?? call.type
         call.function.name += fragment.function?.name ?? ""
-        call.function.arguments += fragment.function?.arguments ?? ""
+        const args = fragment.function?.arguments
+        if (args !== undefined && typeof args !== "string") {
+          throw new AgentError("INVALID_TOOL_ARGS", "工具参数分片必须是字符串")
+        }
+        call.function.arguments += args ?? ""
       }
       if (frame.usage) {
         emit({
@@ -62,5 +67,5 @@ export async function readStream(
       }
     }
   }
-  throw new Error("模型响应中断，请重试")
+  throw new AgentError("STREAM_INTERRUPTED", "模型响应中断，请重试")
 }

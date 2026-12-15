@@ -1,6 +1,7 @@
 import { strict as assert } from "assert"
 import { createDeepSeekModel } from "./deepseek"
 import { runTurn } from "./loop"
+import { calendarTools } from "./calendar"
 
 async function test() {
   // 模拟 HTTP 层，验证完整的两次请求。测试不会联网。
@@ -42,7 +43,15 @@ async function test() {
   const invalid = createDeepSeekModel("test-only", async () => ({
     choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [invalidArgs] } }],
   }))
-  await assert.rejects(runTurn("几点？", invalid, tools), /无参数工具/)
+  await assert.rejects(runTurn("几点？", invalid, tools), { code: "INVALID_TOOL_ARGS" })
+  for (const raw of ['{"timeZone":', '[]', 'null', '"UTC"', '42', '']) {
+    const malformed = createDeepSeekModel("test-only", async () => ({
+      choices: [{ finish_reason: "tool_calls", message: {
+        content: null, tool_calls: [{ ...call, function: { name: "get_time", arguments: raw } }],
+      } }],
+    }))
+    await assert.rejects(runTurn("几点？", malformed, calendarTools()), { code: "INVALID_TOOL_ARGS" })
+  }
   const truncated = createDeepSeekModel("test-only", async () => ({
     choices: [{ finish_reason: "length", message: { content: "未完成" } }],
   }))
