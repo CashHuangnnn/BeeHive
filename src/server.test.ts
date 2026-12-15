@@ -100,7 +100,11 @@ async function test() {
     const card = (chatId: string) => send(JSON.stringify({
       question: "查询测试卡片", prior: history, tools: ["get_card_info"], mock: true, chatId,
     }))
-    assert.match((await card(chatId)).data, /AUTH_REQUIRED/)
+    const gated = await card(chatId)
+    assert.match(gated.data, /AUTH_REQUIRED/)
+    assert.match(gated.data, /"type":"done"/)
+    assert.equal(records(gated.id).find(r => r.event === "tool.end").code, "AUTH_REQUIRED")
+    assert.equal(records(gated.id).find(r => r.event === "agent.end").toolErrors, 1)
     assert.match((await card(chatId.replace("a", "b"))).data, /先识别测试客户/)
     assert.equal((await card("")).status, 400)
     assert(!lines.join("").includes("exp_hidden") && !lines.join("").includes(idNumber))
@@ -115,6 +119,25 @@ async function test() {
     assert.deepEqual(replay[1], prior[1])
     assert.deepEqual(JSON.parse(replayed.data.split("\n")[0]).tools, [])
     assert.equal(records(replayed.id).find(r => r.event === "agent.end").toolCalls, 0)
+    const multi = await send(JSON.stringify({ question: "查一下现在洛杉矶和纽约时间吧", mock: true }))
+    const frames = multi.data.trim().split("\n").map(line => JSON.parse(line))
+    const multiHistory = frames[frames.length - 1].messages
+    assert.deepEqual(multiHistory[1].calls.map((c: {args: {timeZone: string}}) => c.args.timeZone),
+      ["America/Los_Angeles", "America/New_York"])
+    assert.equal(records(multi.id).find(r => r.event === "agent.end").toolCalls, 2)
+    assert.equal((await followUp(multiHistory)).status, 200)
+    assert.deepEqual(replay.slice(0, multiHistory.length), multiHistory)
+    const [user, group, first, second, answer] = multiHistory
+    assert.equal((await followUp([user, group, second, first, answer])).status, 400)
+    assert.equal((await followUp([user, group, first, answer])).status, 400)
+    const corrected = await send(JSON.stringify({ question: "2026/01/15 是星期几？", mock: true }))
+    const correctedHistory = JSON.parse(corrected.data.trim().split("\n").pop()!).messages
+    assert.equal(correctedHistory[2].error.code, "INVALID_TOOL_ARGS")
+    assert.equal(correctedHistory[4].value, "星期四")
+    assert.equal((await followUp(correctedHistory)).status, 200)
+    assert.deepEqual(replay.slice(0, correctedHistory.length), correctedHistory)
+    correctedHistory[2].value = "forged"
+    assert.equal((await followUp(correctedHistory)).status, 400)
     const legacy = [{ ...prior[0] }, { ...prior[1] }, prior[2], prior[3]]
     delete legacy[1].args
     assert.equal((await followUp(legacy)).status, 200)
@@ -131,7 +154,9 @@ async function test() {
     assert.equal(records(denied.id).find(r => r.event === "request.error").code, "TOOL_DENIED")
     assert.equal(records(denied.id).some(r => r.event === "tool.start"), false)
     const badDate = await send(JSON.stringify({ question: "2026-02-30 是星期几？", mock: true }))
-    assert.equal(records(badDate.id).find(r => r.event === "request.error").code, "INVALID_TOOL_ARGS")
+    assert.equal(records(badDate.id).find(r => r.event === "tool.rejected").code, "INVALID_DATE")
+    assert.equal(records(badDate.id).find(r => r.event === "agent.end").outcome, "ok")
+    assert.match(badDate.data, /日历中没有这个日期/)
     assert.equal(records(badDate.id).some(r => r.event === "tool.start"), false)
     assert(!lines.join("").includes("Asia/Shanghai"))
     assert(!lines.join("").includes("2026-02-30"))

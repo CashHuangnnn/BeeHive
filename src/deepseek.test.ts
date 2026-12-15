@@ -6,7 +6,7 @@ import { calendarTools } from "./calendar"
 async function test() {
   // 模拟 HTTP 层，验证完整的两次请求。测试不会联网。
   const call = { id: "call_42", type: "function", function: { name: "get_time", arguments: "{}" } }
-  const tools = new Map([["get_time", { description: "查时间", run: async () => "12:34:56" }]])
+  const tools = new Map([["get_time", { description: "查时间", policy: { kind: "read" as const }, run: async () => "12:34:56" }]])
   const requests: object[] = []
   const model = createDeepSeekModel("test-only", async (_, body) => {
     requests.push(body)
@@ -43,14 +43,16 @@ async function test() {
   const invalid = createDeepSeekModel("test-only", async () => ({
     choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [invalidArgs] } }],
   }))
-  await assert.rejects(runTurn("几点？", invalid, tools), { code: "INVALID_TOOL_ARGS" })
+  const invalidHistory = await runTurn("几点？", async (h, t) => h.length === 1
+    ? invalid(h, t) : { type: "answer", text: "请核对参数" }, tools)
+  assert(invalidHistory[2].type === "tool_result" && invalidHistory[2].error?.code === "INVALID_TOOL_ARGS")
   for (const raw of ['{"timeZone":', '[]', 'null', '"UTC"', '42', '']) {
     const malformed = createDeepSeekModel("test-only", async () => ({
       choices: [{ finish_reason: "tool_calls", message: {
         content: null, tool_calls: [{ ...call, function: { name: "get_time", arguments: raw } }],
       } }],
     }))
-    await assert.rejects(runTurn("几点？", malformed, calendarTools()), { code: "INVALID_TOOL_ARGS" })
+    await assert.rejects(runTurn("几点？", malformed, calendarTools()), { code: "TOOL_REPEAT" })
   }
   const truncated = createDeepSeekModel("test-only", async () => ({
     choices: [{ finish_reason: "length", message: { content: "未完成" } }],

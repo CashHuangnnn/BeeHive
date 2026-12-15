@@ -7,7 +7,7 @@
     "start": "tsc && node dist/demo.js",
     "deepseek": "tsc && node dist/demo.js --deepseek",
     "mock": "tsc && node dist/demo.js --mock",
-    "test": "tsc && node dist/config.test.js && node dist/loop.test.js && node dist/tools.test.js && node dist/cc06.test.js && node dist/deepseek.test.js && node dist/web.test.js && node dist/logger.test.js",
+    "test": "tsc && node dist/config.test.js && node dist/loop.test.js && node dist/tools.test.js && node dist/cc06.test.js && node dist/deepseek.test.js && node dist/web.test.js && node dist/multi.test.js && node dist/scheduler.test.js && node dist/logger.test.js",
     "test:http": "tsc && node dist/server.test.js && node dist/mcp.test.js"
   },
   "devDependencies": {

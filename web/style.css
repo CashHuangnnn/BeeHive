@@ -730,6 +730,19 @@ summary::-webkit-details-marker {
 }
 .inlineTool span {
   color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inlineTool .toolWarning, .toolWarning {
+  color: #955408;
+  font-size: 12px;
+}
+.inlineTool .toolWarning {
+  flex-shrink: 1;
+}
+.inlineTool .good {
+  flex-shrink: 0;
 }
 .markdown {
   font-size: 15px;

@@ -51,11 +51,15 @@ async function test() {
   ]
   for (const [name, args] of invalid) {
     const events: string[] = []
-    await assert.rejects(
-      runTurn("错误输入", insist(name, args), registry, 2, { onEvent: e => events.push(e.type) }),
-      { code: "INVALID_TOOL_ARGS" },
-    )
-    assert.deepEqual(events, ["model_start", "model_end"])
+    const model: Model = async (history, available) => {
+      if (history.length === 1) return insist(name, args)(history, available)
+      const last = history[history.length - 1]
+      assert(last.type === "tool_result" && last.error)
+      assert(["INVALID_TOOL_ARGS", "INVALID_DATE"].includes(last.error.code))
+      return { type: "answer", text: last.error.message }
+    }
+    await runTurn("错误输入", model, registry, 2, { onEvent: e => events.push(e.type) })
+    assert.deepEqual(events, ["model_start", "model_end", "tool_error", "model_start", "model_end"])
   }
   await assert.rejects(
     runTurn("未授权", insist("get_time", {}), selectTools(registry, ["get_weekday"])),

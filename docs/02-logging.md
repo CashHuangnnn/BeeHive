@@ -69,7 +69,7 @@ const log: Log = (level, event, fields) => write(level, event, { ...fields, trac
 | `requestId` | 模型提供方返回的请求标识，可能缺失 | 网页的模型详情 |
 | `callId` | 一次工具请求与对应结果的关联标识 | 网页的工具详情和模型历史 |
 
-当前每步最多执行一个工具，所以 `traceId + step` 足以定位一次工具执行。引入并行调用以后，同一步会有多个工具，需要增加独立的调用标识。
+从[第五课](05-tool-execution.md)起，同一步可以多次调用同一工具。网页按 `step + callId` 关联，日志按 `traceId + seq` 关联。`tool.retry` 沿用原序号。`tool.rejected` 表示执行前被拒绝。遇到可处理的错误时，`agent.end` 可同时出现 `outcome=ok` 和 `toolErrors=1`。
 
 ## 4. HTTP 200 为什么也会失败？
 

@@ -7,12 +7,12 @@ export function elapsed(start: number) {
   return Math.round((performance.now() - start) * 100) / 100
 }
 
-// 一轮独立的计数器。只提取观测字段，不能把原始事件直接传给日志。
+// 调用 ID 只在内存中配对。日志使用本轮递增的序号，避免原始参数、结果和供应商 ID 落盘。
 export function startAgentTrace(log: Log, model: "mock" | "deepseek-flash", priorMessages: number) {
   const start = performance.now()
-  let steps = 0
-  let toolCalls = 0
-  let active: { kind: "model" | "tool"; start: number; name?: string } | undefined
+  let steps = 0, toolCalls = 0, toolErrors = 0, retries = 0, sequence = 0
+  let modelStart: number | undefined
+  const active = new Map<string, { step: number; name: string; seq: number; start: number }>()
   let ended = false
   log("info", "agent.start", { model, priorMessages })
 
@@ -30,38 +30,55 @@ export function startAgentTrace(log: Log, model: "mock" | "deepseek-flash", prio
       }
       case "model_start":
         steps = event.step
-        active = { kind: "model", start: performance.now() }
+        modelStart = performance.now()
         log("info", "model.start", { step: steps, messages: event.messages, tools: event.tools.length })
         return
       case "model_end":
-        active = undefined
+        modelStart = undefined
         log("info", "model.end", {
-          step: event.step, outcome: "ok", action: event.action, ms: Math.round(event.ms * 100) / 100,
+          step: event.step, outcome: "ok", action: event.action, count: event.count, ms: Math.round(event.ms * 100) / 100,
         })
         return
-      case "tool_start":
+      case "tool_start": {
         toolCalls++
-        // name 此时已通过本机注册表校验。callId、参数和返回值不落盘。
-        active = { kind: "tool", start: performance.now(), name: event.name }
-        log("info", "tool.start", { step: event.step, name: event.name })
+        const fields = { step: event.step, name: event.name, seq: ++sequence }
+        active.set(event.callId, { ...fields, start: performance.now() })
+        log("info", "tool.start", fields)
         return
-      case "tool_end":
-        log("info", "tool.end", {
-          step: event.step, name: active?.name, outcome: "ok", ms: Math.round(event.ms * 100) / 100,
-        })
-        active = undefined
+      }
+      case "tool_retry": {
+        retries++
+        const item = active.get(event.callId)
+        log("warn", "tool.retry", { step: event.step, name: item?.name, seq: item?.seq, delayMs: event.delayMs })
+        return
+      }
+      case "tool_error":
+      case "tool_end": {
+        const item = active.get(event.callId)
+        active.delete(event.callId)
+        const fields = { step: event.step, ms: Math.round(event.ms * 100) / 100 }
+        if (event.type === "tool_error") {
+          toolErrors++
+          log("warn", event.started ? "tool.end" : "tool.rejected", {
+            ...fields, name: event.name, seq: item?.seq ?? ++sequence, outcome: "error", code: event.error.code,
+          })
+        } else {
+          log("info", "tool.end", { ...fields, name: item?.name, seq: item?.seq, outcome: "ok" })
+        }
+      }
     }
   }
 
   function end(outcome: "ok" | "error" | "cancelled") {
-    // 客户端断开和异步调用抛错可能先后发生，一轮只结算一次。
     if (ended) return
     ended = true
     const level = outcome === "ok" ? "info" : outcome === "cancelled" ? "warn" : "error"
-    if (active) {
-      log(level, active.kind + ".end", { step: steps, name: active.name, outcome, ms: elapsed(active.start) })
+    if (modelStart !== undefined) log(level, "model.end", { step: steps, outcome, ms: elapsed(modelStart) })
+    for (const { step, name, seq, start } of active.values()) {
+      if (outcome === "error") toolErrors++
+      log(level, "tool.end", { step, name, seq, outcome, ms: elapsed(start) })
     }
-    log(level, "agent.end", { model, steps, toolCalls, outcome, ms: elapsed(start) })
+    log(level, "agent.end", { model, steps, toolCalls, toolErrors, retries, outcome, ms: elapsed(start) })
   }
   return { observe, end }
 }

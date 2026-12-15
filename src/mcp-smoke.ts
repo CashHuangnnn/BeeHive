@@ -33,22 +33,16 @@ async function smoke() {
   console.log("对话 A · identify_customer → IDENTIFIED，未向模型返回业务会话 ID")
   for (const key of [chat, randomUUID()]) {
     const selected = selectTools(cc06.bind(tools, key), ["get_card_info"])
-    try {
-      await runTurn("查询测试卡片", mockModel, selected, 4, { prior: key === chat ? prior : [] })
-    } catch (err) {
-      if (err instanceof AgentError) {
-        if (key === chat && err.code === "MCP_TOOL" && /AUTH_(REQUIRED|LEVEL_INSUFFICIENT|FACTOR_REQUIRED)/.test(err.message)) {
-          console.log("对话 A · get_card_info → " + err.message + "，会话已复用")
-          continue
-        }
-        if (key !== chat && err.code === "CC06_SESSION") {
-          console.log("对话 B · 无业务会话，已在发起请求前拦截")
-          continue
-        }
-      }
-      throw err
+    const messages = await runTurn("查询测试卡片", mockModel, selected, 4, { prior: key === chat ? prior : [] })
+    const outcome = messages[2]
+    const code = outcome?.type === "tool_result" && outcome.error?.code
+    if (key === chat && code && ["AUTH_REQUIRED", "AUTH_LEVEL_INSUFFICIENT", "AUTH_FACTOR_REQUIRED"].includes(code)) {
+      console.log("对话 A · get_card_info → " + code + "，已回传模型并引导核验")
+    } else if (key !== chat && code === "CC06_IDENTIFY") {
+      console.log("对话 B · 无业务会话，已在发起请求前拦截并提示先识别客户")
+    } else {
+      throw new AgentError("MCP_TOOL", "前置核验检查结果不符合预期")
     }
-    throw new AgentError("MCP_TOOL", "前置核验检查结果不符合预期")
   }
 }
 

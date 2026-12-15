@@ -10,7 +10,14 @@ async function main() {
   const model = offline ? mockModel : createDeepSeekModel(loadDeepSeekKey())
   const question = args.join(" ") || "现在几点了？"
   console.log(offline ? "模拟模型 · 离线" : "DeepSeek Flash · 在线")
-  console.table(await runTurn(question, model, tools))
+  const messages = await runTurn(question, model, tools)
+  for (const m of messages) {
+    if (m.type === "user" || m.type === "answer") console.log(m.type, m.text)
+    else if (m.type === "tool_result") console.log("  ↳", m.callId, m.error?.message ?? m.value)
+    else for (const c of m.type === "tool_calls" ? m.calls : [m]) {
+      console.log("→", c.callId, c.name, c.invalidArgs ? "[参数未通过校验]" : JSON.stringify(c.args ?? {}))
+    }
+  }
 }
 
 main().catch((error) => {

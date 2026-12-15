@@ -215,8 +215,10 @@ function renderTurn(t, i) {
   for (const [index, e] of events.entries()) {
     if (e.kind === "tool") {
       const args = Object.keys(e.args ?? {}).length ? JSON.stringify(e.args) : ""
+      const status = e.error ? (e.started ? "调用失败" : "未执行") + " · " + e.error.code
+        : e.value ?? (active ? (e.retries ? "重试中" : "执行中") : "未完成")
       lines.push(
-        `<button class="inlineTool" data-trace="${i}" data-event="${index}">${icon("Wrench")}<code>${esc(e.name)}(${esc(args)})</code> <span>${esc(e.value || (active ? "执行中" : "未完成"))}</span>${e.ms == null ? "" : '<span class="good">✓</span>'}${icon("ChevronRight")}</button>`,
+        `<button class="inlineTool" data-trace="${i}" data-event="${index}">${icon("Wrench")}<code>${esc(e.name)}(${esc(args)})</code> <span class="${e.error ? "toolWarning" : ""}">${esc(status)}</span>${e.ms == null || e.error ? "" : '<span class="good">✓</span>'}${icon("ChevronRight")}</button>`,
       )
     } else {
       if (e.reasoning) {
@@ -274,8 +276,11 @@ function renderEvent(e, i, t) {
   let detail = line("开始偏移", "+" + Math.round(e.offset) + " ms")
   let sub
   if (tool) {
-    sub = (e.source === "cc06" ? "MCP · CC06" : "本地工具") + (incomplete ? (active ? " · 调用中" : " · 未完成") : " · 调用成功")
-    detail += line("调用 ID", e.callId) + block("输入参数", JSON.stringify(e.args, null, 2))
+    const outcome = e.error ? (e.started ? "调用失败" : "未执行") : incomplete ? (active ? "调用中" : "未完成") : "调用成功"
+    sub = (e.source === "cc06" ? "MCP · CC06" : "本地工具") + " · " + outcome + (e.retries ? " · 重试 " + e.retries + " 次" : "")
+    detail += line("调用 ID", e.callId)
+    if (e.args) detail += block("输入参数", JSON.stringify(e.args, null, 2))
+    if (e.error) detail += line("错误码", e.error.code) + line("反馈给模型", e.error.message)
     if (e.value !== undefined) {
       let result = e.value
       if (e.source === "cc06") {
@@ -288,7 +293,9 @@ function renderEvent(e, i, t) {
     sub =
       e.action === "answer"
         ? "生成最终回答"
-        : e.action === "tool_call"
+        : e.action === "tool_calls"
+          ? "同一步请求 " + e.count + " 次工具调用"
+          : e.action === "tool_call"
           ? "请求工具 " + (t.events[i + 1]?.name || "")
           : active
             ? e.text
@@ -309,7 +316,7 @@ function renderEvent(e, i, t) {
       detail += '<span class="dataLabel">思考过程</span><div class="reason">' + esc(e.reasoning) + "</div>"
     if (e.text) detail += block("模型输出", e.text)
   }
-  return `<div class="event ${open ? "expanded" : ""}"><span class="marker ${tool ? "tool" : ""}">${icon(tool ? "Wrench" : "Brain")}</span>
+  return `<div class="event ${open ? "expanded" : ""}"><span class="marker ${e.error ? "err" : tool ? "tool" : ""}">${icon(tool ? "Wrench" : "Brain")}</span>
     <div class="eventBody"><button data-expand="${i}" class="eventTitle" aria-expanded="${open}">${esc(label)}<small>${esc(duration)}</small><span class="chev">${icon("ChevronRight")}</span></button>
       <div class="eventSub">${esc(sub)}</div>${open ? '<div class="eventDetails">' + detail + "</div>" : ""}
     </div></div>`
@@ -324,6 +331,8 @@ function renderTrace() {
     return
   }
   const models = t.events.filter((e) => e.kind === "model")
+  const executions = t.events.filter(e => e.kind === "tool" && e.started !== false).length
+  const issues = t.events.filter(e => e.error).length
   const tokens = models.reduce((sum, e) => sum + (e.usage?.input || 0) + (e.usage?.output || 0), 0)
   const complete = t.status === "done"
   const oldTop = $("trace").scrollTop
@@ -336,9 +345,10 @@ function renderTrace() {
     ${t.traceId ? `<button class="traceId" data-log-id="${esc(t.traceId)}" aria-label="复制完整日志 ID" title="复制日志 ID · ${esc(t.traceId)}">日志 ID <code>${esc(t.traceId.slice(0, 8))}…${esc(t.traceId.slice(-4))}</code>${icon("Copy")}</button>` : ""}
     <div class="metrics">
       <div><small>总耗时</small><b id="duration">${esc(time(t.ms))}</b></div>
-      <div><small>工具调用</small><b>${t.events.length - models.length} 次</b></div>
+      <div><small>工具调用</small><b>${executions} 次</b></div>
       <div><small>Tokens</small><b>${tokens || "—"}</b></div>
     </div>
+    ${issues ? `<div class="toolWarning">工具异常 ${issues} 次 · 详见调用明细</div>` : ""}
     <div class="sectionName">调用明细<button id="expandAll">${expanded.size === t.events.length ? "全部收起" : "全部展开"}</button></div>
     <div>${t.events.map((e, i) => renderEvent(e, i, t)).join("")}
       ${t.status === "working" ? "" : `<div class="event"><span class="marker ${complete ? "end" : "err"}">${icon(complete ? "CircleCheck" : "CircleX")}</span><div class="eventBody"><div class="eventTitle">${complete ? "回答完成" : statusText[t.status]}</div><div class="eventSub">${esc(t.error || "本轮共 " + models.length + " 次模型调用")}</div></div></div>`}
@@ -368,9 +378,14 @@ function receive(t, data) {
       last.usage = data
       break
     case "model_end":
-      Object.assign(last, { ms: data.ms, action: data.action })
+      Object.assign(last, { ms: data.ms, action: data.action, count: data.count })
       break
     case "tool_start":
+    case "tool_error":
+      if (data.type === "tool_error" && data.started) {
+        Object.assign(toolEvent(t, data), { ms: data.ms, error: data.error })
+        break
+      }
       if (selected === turns().length - 1) expanded.add(t.events.length)
       t.events.push({
         kind: "tool",
@@ -378,12 +393,20 @@ function receive(t, data) {
         step: data.step,
         name: data.name,
         callId: data.callId,
+        started: data.type === "tool_start",
+        error: data.error,
+        ms: data.ms,
         args: data.args,
         offset: data.offset,
       })
       break
+    case "tool_retry": {
+      const event = toolEvent(t, data)
+      event.retries = (event.retries || 0) + 1
+      break
+    }
     case "tool_end":
-      Object.assign(last, { ms: data.ms, value: data.value })
+      Object.assign(toolEvent(t, data), { ms: data.ms, value: data.value })
       break
     case "done":
       t.messages = data.messages
@@ -396,6 +419,12 @@ function receive(t, data) {
   }
 }
 
+function toolEvent(turn, data) {
+  const event = turn.events.find(e => e.kind === "tool" && e.step === data.step && e.callId === data.callId)
+  if (!event || event.ms != null) throw new Error("工具事件与调用记录不匹配")
+  return event
+}
+
 async function submit(question) {
   question = question.trim()
   if (!question || running) return
@@ -403,10 +432,12 @@ async function submit(question) {
   closeNav()
   if (!current) current = { id: crypto.randomUUID(), title: question.slice(0, 64), turns: [] }
   chats = [current, ...chats.filter((c) => c !== current)]
-  const prior = turns()
-    .filter((t) => t.status === "done" && t.mock === !live)
-    .slice(-12)
-    .flatMap((t) => t.messages)
+  // 按完整轮次裁剪，不能将同一次模型回复的多条工具结果截断。
+  const prior = []
+  for (const t of turns().filter(t => t.status === "done" && t.mock === !live).slice(-12).reverse()) {
+    if (prior.length + t.messages.length > 120) break
+    prior.unshift(...t.messages)
+  }
   const i = turns().length
   const t = {
     question,
@@ -466,10 +497,13 @@ async function submit(question) {
           redraw = 0
         }, 66)
     }
-    if (t.status !== "done") throw new Error("连接中断，请重试")
+    if (t.status !== "done") throw new Error("连接中断，未收到完整回答")
   } catch (error) {
     t.status = controller.signal.aborted ? "stopped" : "failed"
     t.error = controller.signal.aborted ? "已停止生成" : error.message
+    if (t.events.some(e => e.kind === "tool" && e.source === "cc06" && e.started && e.ms == null)) {
+      t.error += "。客服操作可能已生效，请核对状态后再决定是否重新提交。"
+    }
     t.ms = performance.now() - start
   } finally {
     clearInterval(timer)
@@ -546,8 +580,8 @@ narrow.onchange = closeNav
 $("help").onclick = () =>
   dialog("使用指南", [
     "选择 DeepSeek Flash 可在线对话。模拟模型不会请求 DeepSeek，启用 CC06 后仍会调用本机服务。请只使用合成数据。",
-    "试试「上海现在几点？」或「2026-01-15 是星期几？」。在「工具」中分别开关，在「执行轨迹」中查看参数和结果。",
-    "对话保存在当前标签页，刷新可恢复。每次发送会带上同一模型最近 12 轮成功记录。在线模式会将上下文发送至 DeepSeek。",
+    "试试「洛杉矶和纽约现在几点？」或「2026/01/15 是星期几？」。在模拟模式下，展开「执行轨迹」可查看同一步的两次查询，或日期格式修正过程。",
+    "对话保存在当前标签页，刷新可恢复。每次发送会带上同一模型最近的完整对话，最多 12 轮、120 条消息。在线模式会将上下文发送至 DeepSeek。",
     "按 ⌘ / Ctrl + K 新建对话，Enter 发送，Shift + Enter 换行。",
   ])
 $("cancel").onclick = () => $("dialog").close()

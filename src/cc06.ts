@@ -17,6 +17,8 @@ const descriptions = new Map([
   ["request_human_handoff", "用户明确要求后生成转人工请求。不可声称人工坐席已接通。"],
 ])
 const hidden = new Set(["session_id", "id_number", "otp"])
+// 必须同时满足业务只读和同一会话可重试。即便是查询也不并发访问同一 CRM 会话。
+const queries = new Set(["get_card_info", "compare_transaction_amount", "query_transactions"])
 type Inputs = { idNumber?: string; otp?: string }
 type Payload = { status: string; data?: Record<string, unknown>; error?: { code?: unknown } }
 
@@ -66,6 +68,9 @@ export class Cc06 {
     const used = new Set<string>()
     const remote = registerTools(this.definitions.map(({ name, description, inputSchema, original }) => ({
       name, description, inputSchema,
+      policy: queries.has(name)
+        ? { kind: "read" as const, retry: true, timeoutMs: 45_000 }
+        : { kind: "action" as const, timeoutMs: 45_000 },
       run: async (args: ToolArgs, signal?: AbortSignal) => {
         if (!chatKey || this.busy.has(chatKey)) throw new AgentError("CC06_SESSION", "请使用独立对话，等待上一条请求结束")
         // 同一轮不要重复发码、提交凭证或重复转接。
@@ -78,16 +83,25 @@ export class Cc06 {
           const previous = this.sessions.get(chatKey)?.id
           const params: Record<string, unknown> = { ...args }
           if (previous) params.session_id = previous
-          else if (name !== "identify_customer") throw new AgentError("CC06_SESSION", "请在当前对话中先识别测试客户")
+          else if (name !== "identify_customer") throw new AgentError("CC06_IDENTIFY", "请在当前对话中先识别测试客户")
           if (name === "identify_customer") {
-            if (!inputs.idNumber) throw new AgentError("INVALID_TOOL_ARGS", "请在工具面板填写测试证件号")
+            if (!inputs.idNumber) throw new AgentError("CC06_INPUT", "请在工具面板填写测试证件号")
             params.id_number = inputs.idNumber
           }
           if (name === "verify_otp") {
-            if (!inputs.otp) throw new AgentError("INVALID_TOOL_ARGS", "请在工具面板填写本次模拟验证码")
+            if (!inputs.otp) throw new AgentError("CC06_INPUT", "请在工具面板填写本次模拟验证码")
             params.otp = inputs.otp
           }
-          validateArgs({ inputSchema: original }, params)
+          try {
+            validateArgs({ inputSchema: original }, params)
+          } catch (err) {
+            // 公开参数已经通过校验，模型不可能修复仅宿主可见的凭证。
+            if (err instanceof AgentError && err.code === "INVALID_TOOL_ARGS" &&
+                (name === "identify_customer" || name === "verify_otp")) {
+              throw new AgentError("CC06_INPUT", "请在工具面板检查本次模拟凭证的格式")
+            }
+            throw err
+          }
           const result = await this.call(name, params, signal)
           const { status, data, error } = unpack(result)
           const received = data?.session_id
@@ -105,7 +119,7 @@ export class Cc06 {
           if (result.isError || status === "error") {
             const code = typeof error?.code === "string" && /^[A-Z_]{2,60}$/.test(error.code) ? error.code : "MCP_TOOL"
             const hint = code.startsWith("AUTH_") ? "请先完成身份核验" : "客服工具请求未成功"
-            throw new AgentError("MCP_TOOL", hint + "（" + code + "）")
+            throw new AgentError("MCP_TOOL", hint + "（" + code + "）", undefined, code)
           }
           if (!id || !data || typeof data !== "object") throw new AgentError("CC06_SESSION", "未获得 CC06 业务会话或结果")
           // 不把宿主的句柄、凭证和原始传输信息写入模型历史或前端事件。

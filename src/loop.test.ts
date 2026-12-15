@@ -7,7 +7,7 @@ async function test() {
   assert.deepEqual(direct.map(m => m.type), ["user", "answer"])
 
   // 固定时钟让测试不依赖运行时间。
-  const tools = new Map([["get_time", { description: "查时间", run: async () => "12:34" }]])
+  const tools = new Map([["get_time", { description: "查时间", policy: { kind: "read" as const }, run: async () => "12:34" }]])
   const askTime: Model = async history => {
     const last = history[history.length - 1]
     if (last.type === "tool_result") return { type: "answer", text: last.value }
@@ -33,10 +33,11 @@ async function test() {
     let requests = 0
     let executions = 0
     const events: string[] = []
-    const repeat: Model = async () => ({
-      type: "tool_call", name: "counter", callId: String(++requests),
-    })
-    const counter = new Map([["counter", { description: "计数", run: async () => String(++executions) }]])
+    const repeat: Model = async (_, available) => {
+      assert.equal(available.length, requests + 1 === limit ? 0 : 1)
+      return { type: "tool_call", name: "counter", callId: String(++requests) }
+    }
+    const counter = new Map([["counter", { description: "计数", policy: { kind: "read" as const }, run: async () => String(++executions) }]])
     await assert.rejects(
       runTurn("继续", repeat, counter, limit, { onEvent: e => events.push(e.type) }),
       new RegExp(`达到步数上限（${limit}）`),

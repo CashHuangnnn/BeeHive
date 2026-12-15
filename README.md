@@ -23,6 +23,7 @@ BeeHive 提供多轮对话工作台、流式 HTTP 接口和单轮 CLI。在工�
 | --- | --- |
 | 模型调用 | 支持 DeepSeek Flash 流式输出、可选深度思考和本地规则模型 |
 | 工具执行 | 本地函数与 MCP 工具共用注册表和执行器，执行前检查工具范围、JSON Schema 和业务约束 |
+| 多工具调度 | 一步可请求多个工具，独立查询有界并发，结果按原请求顺序回传。支持参数纠错、单项失败反馈和受限重试 |
 | 业务集成 | 可选接入 BumbleBee CC06，通过 Streamable HTTP 发现工具，按对话隔离业务会话 |
 | 请求追踪 | 网页展示逐步执行轨迹，后端按请求 ID 关联模型用量、工具耗时和错误码 |
 
@@ -42,7 +43,8 @@ npm run web
 也可以直接从命令行运行单轮任务。CLI 只加载本地工具，执行结束后退出。
 
 ```sh
-npm run mock -- "上海现在几点？"
+npm run mock -- "查一下现在洛杉矶和纽约时间吧"
+npm run mock -- "2026/01/15 是星期几？"
 npm start -- "查询纽约当前时间"  # 需要 DEEPSEEK_API_KEY
 ```
 
@@ -54,16 +56,18 @@ flowchart TD
     API <--> Loop["Agent Loop"]
     CLI["CLI"] <--> Loop
     Loop <--> Model["DeepSeek Flash<br/>或本地规则模型"]
-    Loop <-->|"工具请求与结果"| Executor["工具执行器"]
+    Loop <-->|"工具请求与结果"| Scheduler["调度与失败恢复"]
+    Scheduler <--> Executor["工具执行器"]
     Executor <--> Native["本地工具"]
     Executor <--> Adapter["CC06 适配器"]
     Adapter <-->|"Streamable HTTP"| Hub["BumbleBee MCP Hub"]
 ```
 
-[Agent Loop](src/loop.ts) 将本轮可用工具的描述和参数声明交给模型。模型可以直接回答，也可以请求一次工具调用。[执行器](src/tools.ts) 校验请求、运行工具，再由循环将结果与原调用 ID 配对，交给模型继续处理。
+[Agent Loop](src/loop.ts) 将本轮可用工具的描述和参数声明交给模型。模型可以直接回答，也可以在同一步提出一组调用。[调度器](src/scheduler.ts) 先检查整批请求的权限、数量和执行策略，再由[执行器](src/tools.ts) 逐项校验参数并运行。网页实时接收各项的完成事件，模型按请求顺序收到与调用 ID 配对的结果。
 
-- **执行预算**　每轮默认最多调用模型 4 次，每步只接受一个工具调用。最后一步留给回答，因此最多执行 3 次工具。
-- **上下文**　网页按对话和模型模式发送最近 12 轮成功记录。失败或中止的轮次不进入后续上下文。
+- **执行预算**　默认每轮最多 4 次模型调用、12 个工具请求、2 次额外重试，整轮限时 120 秒。单步最多 8 项，独立只读工具的并发上限为 3。最后一步只生成回答。
+- **失败恢复**　可修正的参数错误与其他成功结果一起回传。需要补充信息或无法确认结果时，后续步骤关闭工具。CC06 查询串行执行，仅明确支持重试的读操作可自动重试。状态变更必须单独请求，每轮最多一次，禁止自动重试。详见[调度策略与失败分类](docs/05-tool-execution.md)。
+- **上下文**　网页按对话和模型模式发送最近最多 12 轮已完成的记录，按完整轮次裁剪到 120 条消息以内。失败或中止的轮次不进入后续上下文。
 - **取消**　浏览器断开连接时，后端向进行中的调用传递取消信号。已完成的外部操作不会自动回滚。
 
 ## 配置
@@ -119,7 +123,9 @@ curl -sS -N -i http://127.0.0.1:4317/api/chat \
 model_start → model_end → tool_start → tool_end → model_start → model_end → done
 ```
 
-**HTTP 200 只表示流已开始。** 收到 `done` 才算本轮成功，`done.messages` 包含本轮新增消息。收到 `error` 或流提前结束时，请保留响应头中的 `X-Trace-Id` 排查。
+同一步可有多条 `tool_start`。按 `step` 和 `callId` 匹配 `tool_retry`、`tool_end` 和 `tool_error`。`tool_error.started=false` 表示执行前已拒绝。单项失败后仍可能收到有效回答。
+
+**HTTP 200 只表示流已开始。** `done` 表示模型已给出最终回答，具体操作是否成功需检查各项结果。`done.messages` 包含本轮新增消息。收到 `error` 或流提前结束时，请保留响应头中的 `X-Trace-Id` 排查。
 
 <details>
 <summary>请求字段与多轮会话</summary>
@@ -150,6 +156,7 @@ grep -hF -- '<请求 ID>' logs/beehive.jsonl*
 | 回答缓慢 | 比较 `model.end` 和 `tool.end` 的 `ms` 字段，用 `agent.end` 核对步数和总耗时 |
 | 工具列表缺少 CC06 | 检查启动日志 `mcp.ready` 或 `mcp.unavailable`，确认配置路径和 Hub 状态后重启 |
 | 识别客户后查卡返回 `AUTH_REQUIRED` | 客户识别已完成，仍需在同一业务会话中完成身份核验 |
+| 某项没查到，整轮仍有回答 | 查 `tool.rejected` 或 `tool.end` 的 `code`，按 `traceId` 和 `seq` 关联重试，再核对 `agent.end.toolErrors` |
 | 返回 `STEP_LIMIT` | 检查本轮工具调用序列，确认模型是否重复调用工具并耗尽步数 |
 
 ## 部署与数据边界
@@ -163,8 +170,8 @@ grep -hF -- '<请求 ID>' logs/beehive.jsonl*
 
 | 命令 | 覆盖范围 | 依赖 |
 | --- | --- | --- |
-| `npm test` | 模型适配、循环控制、参数校验、会话隔离、流式输出与日志 | 无需外部服务 |
+| `npm test` | 模型适配、乱序分片、并发与取消、参数纠错、重试预算、会话隔离与日志 | 无需外部服务 |
 | `npm run test:http` | HTTP 接口、并发、中断、MCP 握手、分页与超时 | 本机临时端口，使用替身服务 |
 | `npm run mcp:smoke` | 客户识别、未核验查询拦截和跨对话隔离 | 本机 CC06 服务及相邻 BumbleBee 仓库的合成样例，会创建模拟业务会话 |
 
-**技术文档**　[执行循环](docs/01-agent-loop.md) · [日志与追踪](docs/02-logging.md) · [工具系统](docs/03-tool-system.md) · [CC06 会话管理](docs/04-cc06.md)
+**技术文档**　[执行循环](docs/01-agent-loop.md) · [日志与追踪](docs/02-logging.md) · [工具系统](docs/03-tool-system.md) · [CC06 会话管理](docs/04-cc06.md) · [多工具调度与失败恢复](docs/05-tool-execution.md)

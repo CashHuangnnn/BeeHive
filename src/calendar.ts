@@ -18,7 +18,7 @@ function calendarDate(date: unknown) {
   // Date 会把 2 月 30 日自动进位到 3 月，回读并比较才能识别这种输入。
   const value = new Date(`${date}T00:00:00Z`)
   if (!Number.isFinite(value.getTime()) || value.toISOString().slice(0, 10) !== date) {
-    throw new AgentError("INVALID_TOOL_ARGS", "日历中没有这个日期，请检查年月日")
+    throw new AgentError("INVALID_TOOL_ARGS", "日历中没有这个日期，请检查年月日", undefined, "INVALID_DATE")
   }
   return value
 }
@@ -28,6 +28,7 @@ export function calendarTools(now = () => new Date()) {
   return registerTools([
     {
       name: "get_time",
+      policy: { kind: "read", parallel: true },
       description: "查询本机或指定时区的当前时间，返回 HH:mm:ss。",
       inputSchema: {
         type: "object",
@@ -44,6 +45,7 @@ export function calendarTools(now = () => new Date()) {
     },
     {
       name: "get_weekday",
+      policy: { kind: "read", parallel: true },
       description: "查询指定公历日期是星期几。",
       inputSchema: {
         type: "object",

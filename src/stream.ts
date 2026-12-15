@@ -1,5 +1,8 @@
 import type { Completion } from "./deepseek"
+import { MAX_BATCH } from "./tools"
 import { AgentError } from "./errors"
+
+export const MAX_RESPONSE_BYTES = 2_000_000
 
 export type ProviderEvent =
   | { type: "delta"; field: "reasoning" | "text"; value: string }
@@ -19,7 +22,10 @@ export async function readStream(
   const choice: Completion["choices"][number] = { finish_reason: "", message: { content: "" } }
   const message = choice.message
   let pending = ""
+  let bytes = 0
   for await (const chunk of chunks) {
+    bytes += Buffer.byteLength(chunk)
+    if (bytes > MAX_RESPONSE_BYTES) throw new AgentError("MODEL_PROTOCOL", "模型响应超过大小限制")
     const lines = (pending + chunk).split("\n")
     pending = lines.pop()!
     for (const line of lines) {
@@ -27,14 +33,27 @@ export async function readStream(
       const data = line.slice(5).trim()
       if (data === "[DONE]") {
         if (!choice.finish_reason) throw new AgentError("STREAM_INTERRUPTED", "模型流缺少结束标记")
+        // 分片可以乱序到达，完成后索引必须从 0 连续排列。
+        const calls = message.tool_calls ?? []
+        for (const call of calls) if (!call) throw new AgentError("MODEL_PROTOCOL", "工具调用索引不连续")
         return { choices: [choice] }
       }
       if (!data) continue
-      const frame = JSON.parse(data)
+      let frame
+      try { frame = JSON.parse(data) } catch {
+        throw new AgentError("MODEL_PROTOCOL", "模型流事件格式无效")
+      }
+      if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+        throw new AgentError("MODEL_PROTOCOL", "模型流事件格式无效")
+      }
       if (frame.error) throw new AgentError("STREAM_INTERRUPTED", "模型服务中断了本次请求")
       const part = frame.choices?.[0]
       if (part?.finish_reason) choice.finish_reason = part.finish_reason
       const delta = part?.delta
+      if ((delta?.reasoning_content != null && typeof delta.reasoning_content !== "string") ||
+          (delta?.content != null && typeof delta.content !== "string")) {
+        throw new AgentError("MODEL_PROTOCOL", "模型文本分片格式无效")
+      }
       if (delta?.reasoning_content) {
         message.reasoning_content = (message.reasoning_content ?? "") + delta.reasoning_content
         emit({ type: "delta", field: "reasoning", value: delta.reasoning_content })
@@ -43,10 +62,20 @@ export async function readStream(
         message.content += delta.content
         emit({ type: "delta", field: "text", value: delta.content })
       }
+      if (delta?.tool_calls != null && !Array.isArray(delta.tool_calls)) {
+        throw new AgentError("MODEL_PROTOCOL", "工具分片列表无效")
+      }
       for (const fragment of delta?.tool_calls ?? []) {
-        if (fragment.index !== 0) throw new Error("当前每一步只支持一个工具调用")
-        const calls = (message.tool_calls ??= [{ id: "", type: "", function: { name: "", arguments: "" } }])
-        const call = calls[0]
+        const index = fragment?.index
+        if (!Number.isSafeInteger(index) || index < 0) throw new AgentError("MODEL_PROTOCOL", "工具调用索引无效")
+        if (index >= MAX_BATCH) throw new AgentError("TOOL_LIMIT", "单步工具请求过多")
+        const calls: NonNullable<typeof message.tool_calls> = (message.tool_calls ??= [])
+        const call = (calls[index] ??= { id: "", type: "", function: { name: "", arguments: "" } })
+        if ((fragment.type != null && fragment.type !== "function") ||
+            (fragment.id != null && typeof fragment.id !== "string") ||
+            (fragment.function?.name != null && typeof fragment.function.name !== "string")) {
+          throw new AgentError("MODEL_PROTOCOL", "工具调用分片无效")
+        }
         call.id += fragment.id ?? ""
         call.type = fragment.type ?? call.type
         call.function.name += fragment.function?.name ?? ""

@@ -87,8 +87,8 @@ async function test() {
     /响应中断/,
   )
   await assert.rejects(
-    readStream(fragmented([part({ tool_calls: [{ index: 1 }] })]), () => {}),
-    /每一步/,
+    readStream(fragmented([part({ tool_calls: [{ index: 1 }] }, "tool_calls")]), () => {}),
+    { code: "MODEL_PROTOCOL" },
   )
   await assert.rejects(
     readStream(fragmented([part({ tool_calls: [{ index: 0, function: { arguments: [] } }] })]), () => {}),

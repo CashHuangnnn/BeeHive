@@ -3,9 +3,11 @@ type ErrorCode =
   | "MODEL_HTTP" | "MODEL_TIMEOUT" | "MODEL_CONFIG" | "MODEL_INCOMPLETE"
   | "STREAM_INTERRUPTED" | "TOOL_DENIED" | "INVALID_TOOL_ARGS" | "STEP_LIMIT"
   | "MCP_CONFIG" | "MCP_HTTP" | "MCP_TIMEOUT" | "MCP_PROTOCOL" | "MCP_TOOL" | "CC06_SESSION"
+  | "MODEL_PROTOCOL" | "TOOL_LIMIT" | "TOOL_REPEAT" | "TOOL_TIMEOUT" | "TOOL_FAILED"
+  | "TURN_TIMEOUT" | "CANCELLED" | "CC06_INPUT" | "CC06_IDENTIFY"
 
 export class AgentError extends Error {
-  constructor(readonly code: ErrorCode, message: string, readonly upstreamStatus?: number) {
+  constructor(readonly code: ErrorCode, message: string, readonly upstreamStatus?: number, readonly businessCode?: string) {
     super(message)
   }
 }

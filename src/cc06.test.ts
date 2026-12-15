@@ -36,17 +36,22 @@ async function test() {
   assert.deepEqual(recorded[0], { language: "zh", id_number: idNumber })
   const invoke = (chat: string, name: string, args = {}, inputs = {}) =>
     executeTool(cc.bind(tools, chat, inputs), { name, args, callId: "c" }, { step: 1 })
-  await assert.rejects(invoke("b", "get_card_info"), { code: "CC06_SESSION" })
+  await assert.rejects(invoke("b", "get_card_info"), { code: "CC06_IDENTIFY" })
   for (const args of [{ session_id: "exp_1" }, { id_number: idNumber }, { otp }]) {
     await assert.rejects(invoke("b", "identify_customer", args), { code: "INVALID_TOOL_ARGS" })
   }
-  await assert.rejects(invoke("b", "identify_customer", {}, { idNumber: "123" }), { code: "INVALID_TOOL_ARGS" })
+  await assert.rejects(invoke("b", "identify_customer", {}, { idNumber: "123" }), { code: "CC06_INPUT" })
+  const badCredential = await runTurn("识别测试客户", mockModel, cc.bind(tools, "b", { idNumber: "bad-secret" }))
+  assert(badCredential[2].type === "tool_result" && badCredential[2].error?.action === "ask_user")
+  assert.doesNotMatch(JSON.stringify(badCredential), /bad-secret/)
   assert.equal(recorded.length, 1)
   await invoke("b", "identify_customer", {}, { idNumber })
   const verify = await invoke("a", "verify_otp", {}, { otp })
   assert.deepEqual(recorded[2], { session_id: "exp_1", otp })
-  assert(!JSON.stringify({ events, first, verify }).includes(otp))
-  assert.doesNotMatch(JSON.stringify({ events, first, verify }), /exp_|0000000000000001/)
+  // 浮点耗时里可能偶然出现 000012，只排除数字计时字段，仍检查所有工具数据。
+  const visible = JSON.stringify({ events, first, verify }, (k, v) => k === "ms" && typeof v === "number" ? undefined : v)
+  assert(!visible.includes(otp))
+  assert.doesNotMatch(visible, /exp_|0000000000000001/)
   await assert.rejects(invoke("b", "get_card_info"), { code: "MCP_TOOL", message: /AUTH_REQUIRED）$/ })
   assert.deepEqual(recorded[3], { session_id: "exp_2" })
   console.log("CC06 测试通过，覆盖远程准入、宿主参数校验、脱敏、独立会话和业务拒绝")

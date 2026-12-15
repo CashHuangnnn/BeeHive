@@ -11,21 +11,22 @@
 | 上海现在几点？ | 全开 | `get_time` 收到 `{"timeZone":"Asia/Shanghai"}`，执行一次 |
 | 2026-01-15 是星期几？ | 关闭时钟，保留星期查询 | `get_weekday` 收到 `{"date":"2026-01-15"}`，回答星期四 |
 | 上海现在几点？ | 仍关闭时钟 | 模拟模型提示开启时钟，成功结束，执行零次 |
-| 2026-02-30 是星期几？ | 星期查询开启 | 提示日期不存在，本轮失败，执行零次 |
+| 2026-02-30 是星期几？ | 星期查询开启 | 提示日期不存在，请用户确认，执行零次 |
 
-最后两轮都是零次执行，原因不同。第三轮模型知道时钟不可用，直接给出提示。第四轮模型提出了请求，工具系统在执行前拒绝。按[第二课](02-logging.md)的方法查第四轮的日志 ID，能看到 `INVALID_TOOL_ARGS`，找不到 `tool.start`。
+最后两轮都是零次执行，原因不同。第三轮模型知道时钟不可用，直接给出提示。第四轮模型提出了请求，工具系统在执行前拒绝。按[第二课](02-logging.md)的方法查第四轮的日志 ID，能看到 `tool.rejected` 和 `INVALID_DATE`，找不到 `tool.start`。
 
-模拟模型能匹配北京、上海、纽约、伦敦、东京和显式时区名，也能识别带 `YYYY-MM-DD` 的星期问题。它只匹配单个目标，遇到未收录的城市可能使用默认本机时间。观察参数时建议直接写 `America/New_York` 这样的名字。
+模拟模型能匹配北京、上海、洛杉矶、纽约、伦敦、东京和显式时区名，也能识别带 `YYYY-MM-DD` 的星期问题。它可以在同一步请求多个时区，遇到未收录的城市可能使用默认本机时间。观察参数时建议直接写 `America/New_York` 这样的名字。
 
 ## 2. 从一张 Map 到一套工具系统
 
-以前 `Map` 里每个工具只有说明和无参数函数。现在从 [calendar.ts](../src/calendar.ts) 找到 `get_weekday`，逐一看它的五个部分。
+以前 `Map` 里每个工具只有说明和无参数函数。现在从 [calendar.ts](../src/calendar.ts) 找到 `get_weekday`，逐一看它的六个部分。
 
 | 字段 | 谁使用 | 作用 |
 | --- | --- | --- |
 | `name` | 模型和注册表 | 用一个稳定名称找到实现 |
 | `description` | 模型和网页 | 解释何时应该用这个工具 |
 | `inputSchema` | 模型适配器和 Ajv | 描述对象的字段、类型、格式和必填项 |
+| `policy` | 服务端 | 控制只读、并发、重试和超时策略 |
 | `check` | 服务端 | 额外检查日历日期或时区能否被识别 |
 | `run` | 服务端 | 真正运行工具，返回一个字符串 |
 
@@ -34,7 +35,7 @@
 1. **注册**　`registerTools()` 按名称建表，拒绝重复名称和无效定义。启动时编译本地 JSON Schema，后续复用同一对象的校验器。[Ajv 的编译与缓存](https://ajv.js.org/guide/getting-started.html)
 2. **选择**　网页从 `GET /api/status` 得到公开声明，生成工具菜单。每次提交带上勾选的名称数组。`selectTools()` 只从服务端注册表中取子集。空数组表示全部关闭，旧版的 `true`、`false` 仍能使用。
 3. **描述**　`describeTools()` 从本轮集合中提取名称、说明和 Schema，供 [loop.ts](../src/loop.ts) 交给模型。选中的工具集合同时决定执行时能查到哪些函数。
-4. **调用**　`runTurn()` 检查完步数，调用 `executeTool()`。执行器查表、校验参数、检查取消信号、发出 `tool_start`、调用 `run`，成功后发出 `tool_end`。循环拿回结果，添加 `tool_result`，再发起下一次模型请求。
+4. **调用**　`runTurn()` 检查完步数，由调度器检查整批并逐项调用 `executeTool()`。执行器查表、校验参数、检查取消信号、发出 `tool_start`、调用 `run`，成功后发出 `tool_end`。循环拿回结果，添加 `tool_result`，再发起下一次模型请求。
 
 ```mermaid
 flowchart TD
@@ -43,7 +44,8 @@ flowchart TD
   B -->|有| D{"本轮工具表中存在吗？"}
   D -->|没有| E["TOOL_DENIED"]
   D -->|有| F{"Schema 和业务检查通过吗？"}
-  F -->|没有| G["INVALID_TOOL_ARGS"]
+  F -->|没有| G["tool_error · 未执行"]
+  G --> J
   F -->|通过| H["检查取消信号"]
   H -->|继续| I["tool_start → run → tool_end"]
   I --> J["tool_result → 下一次模型请求"]
@@ -74,7 +76,7 @@ flowchart TD
 
 这里没有 `required`，所以 `{}` 合法。`additionalProperties: false` 会拒绝拼错的 `timezone`，避免悄悄退回本机时间。对比星期工具的 `required: ["date"]`，它收到 `{}` 就必须拒绝。
 
-**模型给出的动作**　DeepSeek 的 `function.arguments` 是装着 JSON 的字符串。流式传输时，字段名、值和右括号可能分属不同片段。[stream.ts](../src/stream.ts) 先拼完整，[deepseek.ts](../src/deepseek.ts) 的 `parseArguments()` 再做一次 `JSON.parse`。此时只能确定它是一个对象。具体字段是否合法，由工具系统决定。[DeepSeek 工具调用文档](https://api-docs.deepseek.com/zh-cn/guides/tool_calls/)
+**模型给出的动作**　DeepSeek 的 `function.arguments` 是装着 JSON 的字符串。流式传输时，字段名、值和右括号可能分属不同片段。[stream.ts](../src/stream.ts) 先拼完整，[deepseek.ts](../src/deepseek.ts) 的 `parseCall()` 再做一次 `JSON.parse`。此时只能确定它是一个对象。具体字段是否合法，由工具系统决定。[DeepSeek 工具调用文档](https://api-docs.deepseek.com/zh-cn/guides/tool_calls/)
 
 ```ts
 // DeepSeek 中的字段
@@ -95,7 +97,7 @@ const call = {
 { "type": "tool_result", "name": "get_time", "callId": "c1", "value": "08:12:34" }
 ```
 
-下一轮浏览器带回历史时，[server.ts](../src/server.ts) 的 `parseHistory()` 重新校验旧参数，并要求调用和结果的名称、ID 都匹配。旧版无参数时钟记录缺少 `args`，按 `{}` 读取。历史只用于重建上下文，不能证实客户端声称的操作一定发生过，也不会让工具重新执行。
+下一轮浏览器带回历史时，[history.ts](../src/history.ts) 的 `parseHistory()` 重新校验旧参数，并要求调用和结果的名称、ID 都匹配。旧版无参数时钟记录缺少 `args`，按 `{}` 读取。历史只用于重建上下文，不能证实客户端声称的操作一定发生过，也不会让工具重新执行。
 
 ## 4. 为什么写了 TypeScript 还要校验？
 
@@ -133,7 +135,7 @@ flowchart LR
 
 ## 6. 对照 DSH，再自己做一个实验
 
-在 [DSH 的工具执行流水线](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/tool-execution-pipeline.zh.md) 找 `ctx.tools.execute()`。对照 BeeHive 的 `executeTool()`，思考「调用前允许做什么检查」「真正的执行函数在哪里」「结果返回后哪些信息可以进入日志」。DSH 还有批量调度、策略和结果处理等扩展点，BeeHive 当前每步只执行一次调用，拒绝时本轮报错结束。
+在 [DSH 的工具执行流水线](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/tool-execution-pipeline.zh.md) 找 `ctx.tools.execute()`。对照 BeeHive 的 `executeTool()`，思考「调用前允许做什么检查」「真正的执行函数在哪里」「结果返回后哪些信息可以进入日志」。[第五课](05-tool-execution.md) 将批量调度与单次执行分开，解释哪些拒绝需要终止本轮、哪些可以交给模型处理。
 
 在 BeeHive 目录运行下面的离线实验。它绕过自然语言和模型，直接验证执行器。
 

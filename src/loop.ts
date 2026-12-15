@@ -1,29 +1,43 @@
 import { performance } from "perf_hooks"
+import { cancelled, withDeadline } from "./deadline"
 import { AgentError } from "./errors"
-import { describeTools, executeTool, type ToolCall, type ToolEvent, type ToolInfo, type ToolRegistry } from "./tools"
+import type { ToolResult } from "./recovery"
+import { TurnScheduler, turnLimits, type TurnLimits } from "./scheduler"
+import { describeTools, type ToolCall, type ToolEvent, type ToolInfo, type ToolRegistry } from "./tools"
 export type { Tool } from "./tools"
 
-// 第一版每一步只允许模型选择一个动作。
-export type Reply =
-  | { type: "answer"; text: string; reasoning?: string }
-  | ({ type: "tool_call"; reasoning?: string; text?: string } & ToolCall)
+// 一个 assistant 消息对应一个模型步骤。保留单调用格式，兼容既有客户端和对话。
+export type ToolReply = { reasoning?: string; text?: string } & (
+  | ({ type: "tool_call" } & ToolCall)
+  | { type: "tool_calls"; calls: ToolCall[] }
+)
+export type Reply = { type: "answer"; text: string; reasoning?: string } | ToolReply
+export type Message = { type: "user"; text: string } | Reply | ToolResult
 
-export type Message =
-  | { type: "user"; text: string }
-  | Reply
-  | { type: "tool_result"; name: string; callId: string; value: string }
+export function callsOf(reply: ToolReply): ToolCall[] {
+  if (reply.type === "tool_calls") return reply.calls
+  const { name, callId, args, invalidArgs } = reply
+  return [{ name, callId, ...(args !== undefined ? { args } : {}), ...(invalidArgs ? { invalidArgs } : {}) }]
+}
 
-export type Model = (history: readonly Message[], tools: readonly ToolInfo[]) => Promise<Reply>
+export function toolReply(calls: ToolCall[], extra: { text?: string; reasoning?: string } = {}): ToolReply {
+  return calls.length === 1
+    ? { type: "tool_call", ...calls[0], ...extra }
+    : { type: "tool_calls", calls, ...extra }
+}
+
+export type Model = (history: readonly Message[], tools: readonly ToolInfo[], signal?: AbortSignal) => Promise<Reply>
 
 export type LoopEvent =
   | { type: "model_start"; step: number; messages: number; tools: string[] }
-  | { type: "model_end"; step: number; ms: number; action: Reply["type"] }
+  | { type: "model_end"; step: number; ms: number; action: Reply["type"]; count?: number }
   | ToolEvent
 
 type TurnOptions = {
   prior?: readonly Message[]
   onEvent?: (event: LoopEvent) => void
   signal?: AbortSignal
+  limits?: Partial<TurnLimits>
 }
 
 export async function runTurn(
@@ -33,29 +47,30 @@ export async function runTurn(
   maxSteps = 4,
   options: TurnOptions = {},
 ): Promise<Message[]> {
-  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
-    throw new RangeError("maxSteps 必须是正安全整数")
-  }
-  const { prior = [], onEvent, signal } = options
+  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new RangeError("maxSteps 必须是正安全整数")
+  const { prior = [], onEvent } = options
+  const limits = turnLimits(options.limits)
   const history: Message[] = [...prior, { type: "user", text: question }]
-  const available = describeTools(tools)
-
-  for (let step = 1; step <= maxSteps; step++) {
-    if (signal?.aborted) throw new Error("已停止生成")
-    const start = performance.now()
-    onEvent?.({ type: "model_start", step, messages: history.length, tools: available.map((t) => t.name) })
-    const reply = await model(history, available)
-    if (signal?.aborted) throw new Error("已停止生成")
-    onEvent?.({ type: "model_end", step, action: reply.type, ms: performance.now() - start })
-    history.push(reply)
-    if (reply.type === "answer") return history.slice(prior.length)
-
-    // 工具结果还需要一次模型调用才能变成回答。最后一步不再启动工具。
-    if (step === maxSteps) break
-    const value = await executeTool(tools, reply, { step, signal, onEvent })
-    // 下一步调用模型时，它就能看到这次工具返回的值。
-    history.push({ type: "tool_result", name: reply.name, callId: reply.callId, value })
-  }
-
-  throw new AgentError("STEP_LIMIT", `达到步数上限（${maxSteps}），仍未得到最终回答`)
+  return withDeadline(options.signal, limits.timeoutMs, new AgentError("TURN_TIMEOUT", "本轮执行超时"), async signal => {
+    const scheduler = new TurnScheduler(tools, limits, signal, onEvent)
+    for (let step = 1; step <= maxSteps; step++) {
+      if (signal.aborted) throw cancelled()
+      const enabled: ToolRegistry = step === maxSteps ? new Map() : scheduler.available()
+      const available = describeTools(enabled)
+      const start = performance.now()
+      onEvent?.({ type: "model_start", step, messages: history.length, tools: available.map(t => t.name) })
+      const reply = await model(history, available, signal)
+      if (signal.aborted) throw cancelled()
+      onEvent?.({ type: "model_end", step, ms: performance.now() - start, action: reply.type,
+        count: reply.type === "answer" ? 0 : reply.type === "tool_call" ? 1 : reply.calls.length })
+      if (reply.type === "answer") return [...history.slice(prior.length), reply]
+      // 工具结果还需要一次模型调用才能变成回答。最后一步不再启动工具。
+      if (step === maxSteps) break
+      const { calls, results } = await scheduler.run(callsOf(reply), step, enabled)
+      const extra = { ...(reply.text !== undefined ? { text: reply.text } : {}),
+        ...(reply.reasoning !== undefined ? { reasoning: reply.reasoning } : {}) }
+      history.push(toolReply(calls, extra), ...results)
+    }
+    throw new AgentError("STEP_LIMIT", `达到步数上限（${maxSteps}），仍未得到最终回答`)
+  })
 }

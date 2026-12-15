@@ -13,7 +13,7 @@ npm run mock -- "你好"
 npm run mock -- "现在几点了？"
 ```
 
-第一条输出两行，第二条输出四行。先分清四个容易混淆的单位。
+忽略命令和模式提示，第一条产生两条消息，第二条产生四条消息。先分清四个容易混淆的单位。
 
 | 单位 | 怎么数 | 查时间这次 |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ type Model = (history: readonly Message[], tools: readonly ToolInfo[]) => Promis
 type Tool = { description: string; run: (args: ToolArgs, signal?: AbortSignal) => Promise<string> }
 ```
 
-- **`Reply` 限定模型的动作。** 这是可辨识联合类型。读到 `if (reply.type === "answer") return ...` 后，TypeScript 知道后面的分支只能是 `tool_call`，所以可以读取 `reply.name`。真实接口返回的 JSON 仍要在运行时校验。
+- **`Reply` 限定模型的动作。** 下面讨论单调用的简化类型。读到 `if (reply.type === "answer") return ...` 后，TypeScript 知道后面的分支只能是 `tool_call`，所以可以读取 `reply.name`。[第五课](05-tool-execution.md) 加入了 `tool_calls` 分支，生产代码通过 `callsOf()` 统一读取单项和多项请求。真实接口返回的 JSON 仍要在运行时校验。
 - **`Message` 记录各方说过什么。** 它包含这两种回复，还包含用户的 `user` 和程序写入的 `tool_result`。时钟结果有独立来源，后续请求能知道这条数据是工具返回的。
 - **`Model` 是异步函数。** `await model(...)` 等待一个动作。调用方把实现作为参数传入，这叫依赖注入。测试时可以传固定回答的函数，循环无需知道有没有发 HTTP 请求。
 - **`ToolInfo` 和 `Tool` 面向不同使用者。** 模型只收到名称、描述和参数声明，真实函数放在本机的 `Map` 里。[tools.ts](../src/tools.ts) 的 `executeTool()` 查找获准执行的实现。即使模型输出了一个名字，程序仍可以拒绝。
@@ -110,7 +110,7 @@ if (reply.type === "answer") return history.slice(prior.length)
 ### 收到响应后才能决定下一步
 
 - `finish_reason === "stop"`、没有工具调用且正文非空，适配器返回 `answer`。
-- `finish_reason === "tool_calls"` 时，适配器检查调用数量、类型、名称、ID 并解析参数。当前每步只接受一个调用。工具系统随后查表并校验参数。
+- `finish_reason === "tool_calls"` 时，适配器检查调用数量、类型、名称、ID 并解析参数。每步可以有 1 到 8 个调用。工具系统随后查表并校验参数。
 - 遇到 `length` 等截断原因会报错。已经收到文字不能证明答案完整，同样，收到半段工具参数也不能据此执行。
 
 ## 4. 网页为什么能一边生成，一边更新轨迹？
@@ -138,9 +138,9 @@ sequenceDiagram
     S-->>B: done
 ```
 
-**浏览器发起请求。** [web/app.js](../web/app.js) 的 `submit()` 先过滤当前会话里同为在线或同为模拟、且状态为 `done` 的轮次，取最近 12 轮，再用 `flatMap` 展开消息。失败和停止的轮次可以展示，但不进入下一次请求。切换思考模式不会开启新会话。关闭时钟也不会抹掉先前查到的时间。
+**浏览器发起请求。** [web/app.js](../web/app.js) 的 `submit()` 先过滤当前会话里同为在线或同为模拟、且状态为 `done` 的轮次，从最近 12 轮里按完整轮次选取不超过 120 条消息。失败和停止的轮次可以展示，但不进入下一次请求。切换思考模式不会开启新会话。关闭时钟也不会抹掉先前查到的时间。
 
-**服务端接收输入。** [server.ts](../src/server.ts) 只监听本机，检查请求来源、路径、请求头和输入大小。`parseHistory()` 像一个小型状态机，用 `expected` 记住下一条消息允许是什么类型。下图里只有回到「等用户」时，历史才完整。
+**服务端接收输入。** [server.ts](../src/server.ts) 只监听本机，检查请求来源、路径、请求头和输入大小。[history.ts](../src/history.ts) 的 `parseHistory()` 用 `expectingUser` 和 `pending` 队列记录当前状态。多调用时需依次收齐结果，再继续处理模型回复。下图里只有回到「等用户」时，历史才完整。
 
 ```text
 等用户 ── user ──▶ 等模型 ── answer ──▶ 等用户
@@ -170,7 +170,7 @@ sequenceDiagram
 
 假设 `maxSteps = 1`，模型返回了 `tool_call`。即使工具执行成功，也没有第二次模型调用读取结果。旧逻辑仍然会执行工具，然后抛出步数上限错误。如果未来的工具会写入数据，用户看到失败后重试，可能重复写入。
 
-这次给 BeeHive 选了一条规则：**只有还剩一次模型调用可读取结果时，才允许启动工具。** 这是本项目的设计取舍。模型最后一步依然能看到工具说明，也能直接回答。如果它坚持要调用工具，循环明确报错。
+BeeHive 约定，**只有还剩一次模型调用可读取结果时，才允许启动工具。** 这是本项目的设计取舍。第五课起，最后一步传给模型的工具集合为空。如果它坚持要调用工具，循环明确报错。
 
 在 [loop.ts](../src/loop.ts) 中，先判断 `answer`，再检查剩余步数。[tools.ts](../src/tools.ts) 查表并校验参数，随后才发 `tool_start` 和执行 `run()`。被拒绝的工具请求不会被界面计为已启动的工具。
 
@@ -222,7 +222,7 @@ NODE
 | 谁决定继续还是结束？ | `runTurn` 在 `answer` 分支返回 | [agent-loop/src/agent.ts](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent-loop/src/agent.ts) 找 `private async step` 和 `toolCalls.length` |
 | 谁实际执行工具？ | `executeTool()` | 同一文件找 `this.loopCtx.tools.execute`，再看[工具执行流水线](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/tool-execution-pipeline.zh.md)如何分开策略检查、执行和结果处理 |
 | 模型下一步能看到什么？ | `prior` 加这轮不断增长的 `history` | [架构文档的会话日志部分](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.zh.md)解释如何通过 `deriveMessages()` 从记录中生成模型历史 |
-| 流中断、操作失败以后怎么办？ | 当前轮报错，网页跳过失败轮次 | [agent-loop 失败与取消](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent-loop/README.zh.md)对比 `TOOL_NOT_STARTED` 和 `TOOL_OUTCOME_UNKNOWN`，思考哪一种能直接重试 |
+| 流中断、操作失败以后怎么办？ | 单项错误可以反馈给模型，致命错误和流中断会结束本轮 | [agent-loop 失败与取消](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent-loop/README.zh.md)对比 `TOOL_NOT_STARTED` 和 `TOOL_OUTCOME_UNKNOWN`，思考哪一种能直接重试 |
 
 DSH 利用 Cordis 把模型、工具、会话和循环组织成可替换的插件。BeeHive 已经通过函数参数实现了最小的可替换性。先尝试换掉模型和时钟而保持循环不变，等多个工具开始需要共享校验、权限和生命周期时，再决定哪些逻辑值得独立出来。
 
@@ -231,7 +231,7 @@ DSH 利用 Cordis 把模型、工具、会话和循环组织成可替换的插�
 | 阶段 | 下一次写什么 | 如何知道做对了 |
 | --- | --- | --- |
 | [工具系统](03-tool-system.md) | 已加入时区和星期查询，统一声明、拼接、校验、执行与历史回放 | 固定同一时刻，两个时区得到预期读数。非法参数不能触发执行 |
-| 工具运行 | 给慢工具传取消信号，加超时和明确的失败事件 | 分别模拟开始前取消、执行中取消、执行失败，界面与日志能分辨结果，后续没有多余模型请求 |
+| [多工具调度](05-tool-execution.md) | 已加入并发控制、结构化错误反馈、超时和重试 | 结果乱序时正确配对，可修复参数时只补查失败项，状态变更不重试 |
 | 会话与成本 | 让服务端保存可回放的会话记录，按上下文预算裁剪完整轮次 | 重启后能恢复，调用与结果总是成对，长对话不会无限增加输入 |
 | 工程交付 | 固定 Node 版本、持续集成、真实 HTTP 回归测试和离线评测样例 | 干净环境能复现，提交后能自动发现事件或协议变化 |
 | 生产准入 | 根据部署场景做身份和数据隔离、工具授权、写操作幂等、限流、日志脱敏、监控与回滚演练 | 用例覆盖跨用户访问、重复提交、上游超时和服务重启。能确认一次有副作用的操作是否已发生，能定位故障并恢复 |

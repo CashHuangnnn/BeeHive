@@ -7,9 +7,10 @@ import { runTurn, type LoopEvent, type Message, type Model } from "./loop"
 import type { ProviderEvent, StreamOptions } from "./stream"
 import { createLogger, type Log } from "./logger"
 import { elapsed, startAgentTrace } from "./trace"
-import { errorDetails } from "./errors"
+import { AgentError, errorDetails } from "./errors"
 import { mockModel, tools } from "./agent"
-import { describeTools, selectTools, validateArgs, type ToolRegistry } from "./tools"
+import { parseHistory } from "./history"
+import { describeTools, selectTools } from "./tools"
 import { loadCc06, type Cc06 } from "./cc06"
 import { createDeepSeekModel } from "./deepseek"
 import { loadDeepSeekKey } from "./config"
@@ -25,54 +26,6 @@ const files = new Map([
   ["/icons.js", ["node_modules/lucide/dist/umd/lucide.min.js", "text/javascript"]],
   ["/markdown.js", ["node_modules/markdown-it/dist/markdown-it.min.js", "text/javascript"]],
 ])
-
-function parseHistory(raw: unknown, registry: ToolRegistry): Message[] {
-  if (!Array.isArray(raw) || raw.length > 120) throw new Error("对话过长，请新建对话")
-  const result: Message[] = []
-  let expected = "user"
-  let pending: { callId: string; name: string } | undefined
-  for (const m of raw) {
-    const reason = typeof m?.reasoning === "string" ? { reasoning: m.reasoning } : {}
-    if (expected === "user" && m?.type === "user" && typeof m.text === "string") {
-      result.push({ type: "user", text: m.text })
-      expected = "reply"
-    } else if (expected === "reply" && m?.type === "answer" && typeof m.text === "string") {
-      result.push({ type: "answer", text: m.text, ...reason })
-      expected = "user"
-    } else if (
-      expected === "reply" &&
-      m?.type === "tool_call" &&
-      typeof m.callId === "string" &&
-      m.callId
-    ) {
-      // 历史可引用本轮已关闭的工具。只校验和重建消息，不重新执行。
-      const tool = registry.get(m.name)
-      if (!tool) throw new Error("历史中的工具未注册")
-      pending = { callId: m.callId, name: m.name }
-      result.push({
-        type: "tool_call",
-        ...pending,
-        args: validateArgs(tool, m.args),
-        ...reason,
-        ...(typeof m.text === "string" ? { text: m.text } : {}),
-      })
-      expected = "result"
-    } else if (
-      expected === "result" &&
-      m?.type === "tool_result" &&
-      pending &&
-      m.callId === pending.callId &&
-      m.name === pending.name &&
-      typeof m.value === "string"
-    ) {
-      result.push({ type: "tool_result", ...pending, value: m.value })
-      pending = undefined
-      expected = "reply"
-    } else throw new Error("历史消息格式错误，请新建对话")
-  }
-  if (expected !== "user") throw new Error("上一轮对话未完成")
-  return result
-}
 
 type OnlineModel = (options: StreamOptions) => Model
 type Integrations = { cc06?: Cc06; unavailable?: boolean }
@@ -112,6 +65,7 @@ async function chat(req: IncomingMessage, res: ServerResponse, log: Log, onlineM
     }
   })
   function emit(event: LoopEvent | ProviderEvent | { type: "done"; messages: Message[] }) {
+    if (abort.signal.aborted || res.writableEnded) return
     if (event.type !== "done") trace.observe(event)
     if (!res.destroyed) res.write(JSON.stringify({ ...event, offset: performance.now() - start }) + "\n")
   }
@@ -214,9 +168,9 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, write: L
     const message =
       error instanceof SyntaxError
         ? "消息解析失败"
-        : error instanceof Error
+        : error instanceof AgentError || (invalidInput && error instanceof Error)
           ? error.message
-          : "请求失败，请重试"
+          : "请求失败，请通过日志 ID 排查"
     res.end(JSON.stringify({ type: "error", message: message.replace(/sk-[\w-]{12,}/g, "[已隐藏]") }) + "\n")
   }
 }
