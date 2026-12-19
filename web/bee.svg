@@ -1,31 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 150">
- <defs>
-  <radialGradient id="shell" cx="35%" cy="19%" r="82%"><stop stop-color="#fff6a5"/><stop offset=".37" stop-color="#ffdf51"/><stop offset=".78" stop-color="#ffbf16"/><stop offset="1" stop-color="#eb8908"/></radialGradient>
-  <linearGradient id="glass" x2=".28" y2="1"><stop stop-color="#55555b"/><stop offset=".46" stop-color="#292830"/><stop offset="1" stop-color="#18171c"/></linearGradient>
-  <linearGradient id="wing" x1="0" y1="1" x2=".75" y2="0"><stop stop-color="#c4dbf1"/><stop offset="1" stop-color="#f9fcff"/></linearGradient>
-  <linearGradient id="body" x2="0" y2="1"><stop stop-color="#d67d0c"/><stop offset=".65" stop-color="#ffcf24"/><stop offset="1" stop-color="#ed9511"/></linearGradient>
-  <g id="pair">
-   <path d="M42 98C3 97 0 65 12 61c17-6 29 19 34 32Z" fill="url(#wing)" stroke="#b4cde5" stroke-width="1.6"/>
-   <path d="M42 95C2 84 10 116 27 111q11-4 15-16Z" fill="url(#wing)" stroke="#b4cde5" stroke-width="1.5"/>
-   <path d="M12 70q1-7 8-4" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="3"/>
-   <path d="M59 40Q62 25 49 16" stroke="#29262b" fill="none" stroke-width="4.5"/>
-   <circle cx="48" cy="15" r="7" fill="url(#glass)"/>
-   <circle cx="46" cy="13" r="1.8" fill="#ffffff" opacity=".45"/>
-  </g>
- </defs>
- <g transform="rotate(-7 80 76)">
-  <use href="#pair"/><use href="#pair" transform="translate(160 0) scale(-1 1)"/>
-  <path d="M74 129l2 15 14-15Z" fill="#2b2725"/>
-  <path d="M49 88q-6 35 27 48c23 2 39-22 35-48Z" fill="url(#body)"/>
-  <path d="M49 103q32 15 62 0l-4 13q-29 12-54-1Z" fill="url(#glass)"/>
-  <ellipse cx="50" cy="110" rx="8" ry="12" transform="rotate(30 50 110)" fill="url(#glass)"/>
-  <ellipse cx="111" cy="109" rx="8" ry="12" transform="rotate(-35 111 109)" fill="url(#glass)"/>
-  <path d="M30 70c0-24 17-44 50-44s51 19 51 46c0 24-17 34-51 34S30 94 30 70Z" fill="url(#shell)" stroke="#e59c0a" stroke-width="1.3"/>
-  <path d="M50 39q9-8 24-8" fill="none" stroke="#fff" stroke-opacity=".69" stroke-linecap="round" stroke-width="4"/>
-  <path d="M39 75c0-23 19-25 42-25 22 0 41 2 41 25 0 18-15 23-41 23-28 0-42-5-42-23Z" fill="url(#glass)" stroke="#f7ae0e" stroke-width="2.6"/>
-  <path d="M46 64q5-11 29-10" fill="none" stroke="#fff" stroke-width="2" opacity=".25" stroke-linecap="round"/>
-  <g fill="#fffced"><rect x="57" y="65" width="8" height="15" rx="4"/><rect x="97" y="65" width="8" height="15" rx="4"/></g>
-  <path d="M75 80q6 8 12 0" stroke="#fffced" stroke-width="2.8" fill="none" stroke-linecap="round"/>
-  <g fill="#ff9876"><ellipse cx="55" cy="83" rx="5" ry="2.3"/><ellipse cx="107" cy="83" rx="5" ry="2.3"/></g>
- </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 38" shape-rendering="crispEdges">
+  <!-- The two solar wings and the antennae use the same one-cell grid as the visor. -->
+  <defs>
+    <g id="wing">
+      <path fill="#282337" d="M2 9h6v1h3v2h2v2h2v4h1v8h-3v2H8v-1H5v-2H4v-3h1v-2H3v-2H1v-3H0v-4h2z"/>
+      <path fill="#8bb4cb" d="M2 11h6v1h2v1h2v3h2v5H8v-1H6v-2H4v-1H3v-2H2zM6 22h8v3h-2v1H8v-1H6z"/>
+      <path fill="#ccf3f3" d="M2 11h5v1h2v1h2v3h1v2H9v-1H6v-2H4v-1H2zM6 22h5v2H6z"/>
+      <path fill="#fff" d="M3 11h4v1h2v2H6v-1H3zM6 22h2v1H6z"/>
+    </g>
+    <g id="ear">
+      <path fill="#282337" d="M12 1h4v1h1v3h-1v1h2v2h2v3h-3V9h-1V7h-2V6h-2V5h-1V2h1z"/>
+      <path fill="#ffb928" d="M13 2h2v2h-2z"/>
+    </g>
+    <g id="eye">
+      <path fill="#466b78" d="M17 17h3v7h-3z"/>
+      <path fill="#7bf6e8" d="M17 17h3v6h-3z"/>
+      <path fill="#f3fffb" d="M17 17h2v3h-2z"/>
+    </g>
+  </defs>
+  <use href="#wing"/><use href="#wing" transform="translate(48 0) scale(-1 1)"/>
+  <use href="#ear"/><use href="#ear" transform="translate(48 0) scale(-1 1)"/>
+  <path fill="#252032" d="M16 27h16v2h2v4h-3v2h-3v1h-2v2h-4v-2h-2v-1h-3v-2h-3v-4h2z"/>
+  <path fill="#ffac14" d="M18 30h12v2h-2v1h-8v-1h-2z"/>
+  <path fill="#ffdc57" d="M19 30h8v2h-8z"/>
+  <path fill="#272333" d="M17 6h14v1h4v2h3v3h2v4h1v8h-2v3h-3v2h-4v1H16v-1h-4v-2H9v-3H7v-8h1v-4h2V9h3V7h4z"/>
+  <path fill="#e88a16" d="M17 8h14v1h4v2h2v3h1v3h1v6h-2v3h-3v1h-3v1H17v-1h-3v-1h-3v-3H9v-6h1v-3h1v-3h2V9h4z"/>
+  <path fill="#ffc52a" d="M17 8h14v1h3v2h2v4h1v8h-2v2H12v-2H9v-6h1v-3h1v-3h2V9h4z"/>
+  <path fill="#ffe97e" d="M17 8h13v1H18v1h-3v2h-2v2h-2v-3h2V9h4zM9 17h2v5H9z"/>
+  <path fill="#fff8cc" d="M15 10h4v1h-2v1h-2zM20 9h4v1h-4z"/>
+  <path fill="#231e2c" d="M15 13h18v1h2v2h1v7h-1v2h-2v1H15v-1h-2v-2h-1v-7h1v-2h2z"/>
+  <path fill="#3c374b" d="M15 14h18v1h2v3h-1v-1h-3v-1H17v1h-2v2h-2v-3h2z"/>
+  <use href="#eye"/><use href="#eye" x="11"/>
+  <path fill="#ff9772" d="M14 22h2v1h-2zM32 22h2v1h-2z"/>
+  <path fill="#a7ebe0" d="M22 21h1v1h2v-1h1v2h-4z"/>
+  <path fill="#fff18a" d="M22 10h4v1h-4z"/>
 </svg>

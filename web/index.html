@@ -15,14 +15,7 @@
     <div id="shade" hidden></div>
     <aside id="sidebar" aria-label="会话管理">
       <div class="brand">
-        <svg width="32" height="34" viewBox="0 0 34 36" aria-hidden="true">
-          <path
-            d="M15 1.8a4 4 0 0 1 4 0l11 6.4a4 4 0 0 1 2 3.5v12.6a4 4 0 0 1-2 3.5L19 34a4 4 0 0 1-4 0L4 27.8a4 4 0 0 1-2-3.5V11.7a4 4 0 0 1 2-3.5Z"
-            fill="#ffc834"
-          />
-          <path d="m9 20 8 4.6 8-4.6v4.7l-8 4.6-8-4.6Zm0-7.8 8 4.6 8-4.6v4.6l-8 4.6-8-4.6Z" fill="#232219" />
-          <path d="m9 9 8-4.5L25 9l-8 4.7Z" fill="#fff4be" />
-        </svg>
+        <img src="/bee.svg" alt="" width="37" height="32" />
         BeeHive
         <button id="hideNav" class="icon" title="收起侧栏" aria-label="收起侧栏">
           <i data-lucide="panel-left-close"></i>
@@ -40,7 +33,11 @@
       </button>
       <button id="help" class="sideBottom"><i data-lucide="circle-help"></i>使用指南</button>
       <div class="local">
-        <span class="localBadge"><i data-lucide="monitor"></i></span>
+        <span class="localBadge"><svg viewBox="0 0 22 22" width="25" height="25" shape-rendering="crispEdges" aria-hidden="true">
+          <path fill="#342f2d" d="M4 2h14v1h2v13h-2v1h-5v2h3v1H6v-1h3v-2H4v-1H2V3h2z"/>
+          <path fill="#fff6cb" d="M4 4h14v11H4z"/><path fill="#47454d" d="M5 5h12v8H5z"/>
+          <path fill="#94e0c9" d="M7 7h1v1h1v1h1v1H9v1H8v1H7v-2h1V9H7zM11 11h4v1h-4z"/>
+        </svg></span>
         <div><b>本地工作区</b><small id="health">连接中</small></div>
         <span id="healthDot"></span>
       </div>
@@ -67,27 +64,18 @@
       <div id="log" tabindex="0" aria-label="对话消息"><div id="messages"></div></div>
       <div id="bottom">
         <section class="intro">
-          <div class="hero">
-            <svg viewBox="0 0 340 142" fill="none" aria-hidden="true">
-              <path
-                d="M14 90c32 25 83 11 79-11-4-21-32 4-4 13 12 4 25 1 36-3"
-                stroke="#D5B77D"
-                stroke-width="1.6"
-                stroke-linecap="round"
-                stroke-dasharray="4 6"
-              />
-              <path
-                d="M91 21c1 10 3 11 12 13-9 1-11 4-12 12-1-8-3-11-12-12 9-2 11-3 12-13M249 68c2 12 4 14 15 15-11 2-13 4-15 15-2-11-4-13-15-15 11-1 13-3 15-15"
-                fill="#ffc531"
-              />
-              <path d="M269 35c1 7 2 9 9 10-7 1-8 2-9 9-1-7-2-8-9-9 7-1 8-3 9-10" fill="#ffda73" />
-              <circle cx="114" cy="57" r="2.8" fill="#FFE9AA" />
-              <circle cx="283" cy="88" r="3" fill="#FFE9AA" />
+          <div class="hero" aria-hidden="true">
+            <svg viewBox="0 0 340 124" fill="none">
+              <path d="M30 76c12 14 47 10 46-6-1-15-27-6-13 9 10 11 35 4 50-3" stroke="#c9aa73" stroke-width="1.6" stroke-dasharray="4 6" stroke-linecap="square"/>
+              <g fill="#f0ae34" shape-rendering="crispEdges">
+                <path d="M0 0h4v6h6v4H4v6H0v-6h-6V6h6z" transform="translate(88 22)"/>
+                <path d="M254 53h4v7h7v4h-7v7h-4v-7h-7v-4h7zM284 19h3v4h4v3h-4v4h-3v-4h-4v-3h4zM109 93h4v4h-4z"/>
+                <path fill="#76bbb7" d="M233 14h4v4h-4zM291 81h5v5h-5zM55 42h4v4h-4z"/>
+              </g>
             </svg>
             <img src="/bee.svg" alt="" />
           </div>
           <h1>你好，我是 <span>BeeHive</span></h1>
-          <p>今天有什么想一起完成的？</p>
         </section>
         <form id="composer">
           <textarea
@@ -95,7 +83,7 @@
             rows="1"
             maxlength="16000"
             aria-label="消息"
-            placeholder="给 BeeHive 发送消息…"
+            placeholder="今天想一起做点什么？"
           ></textarea>
           <div class="toolbar">
             <div class="control">
@@ -147,14 +135,14 @@
           </div>
         </form>
         <div class="suggestions">
-          <button data-prompt="现在几点了？请用本机时间回答。">
-            <i data-lucide="clock-3"></i>现在几点了？
+          <button data-prompt="帮我调研一下 DeepSeek Harness 的最新进展，整理核心功能并附上来源链接。">
+            <svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#50847c" d="M5 1h6v1h2v2h1v6h-1v2l4 4-2 2-5-5H5v-1H3v-2H2V4h1V2h2z"/><path fill="#b6e8dc" d="M5 3h6v1h1v6h-2v1H5v-1H4V4h1z"/><path fill="#fff" d="M5 5h3v1H6v2H5z"/></svg>联网调研
           </button>
           <button data-prompt="用一个简单的例子，帮我理解 Agent Loop 的工作原理。">
-            <i data-lucide="code-xml"></i>解释 Agent Loop
+            <svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#675898" d="M2 2h14v1h1v12h-1v1H2v-1H1V3h1z"/><path fill="#c6b8ee" d="M3 4h12v10H3z"/><path fill="#524573" d="M4 6h2v1h1v1h1v2H7v1H6v1H4v-2h2V8H4zM9 11h4v1H9z"/></svg>解释代码
           </button>
           <button data-prompt="我想学习 TypeScript，请帮我制定一份为期一周的学习计划。">
-            <i data-lucide="calendar-days"></i>制定学习计划
+            <svg viewBox="0 0 18 18" aria-hidden="true"><path fill="#a66635" d="M2 3h2V1h2v2h6V1h2v2h2v1h1v12H1V4h1z"/><path fill="#f9b65e" d="M2 4h14v3H2z"/><path fill="#fff1bf" d="M2 7h14v8H2z"/><path fill="#a66635" d="M4 9h2v2H4zm4 0h2v2H8zm4 0h2v2h-2zm-8 3h2v2H4zm4 0h2v2H8z"/></svg>制定计划
           </button>
         </div>
       </div>
@@ -192,6 +180,7 @@
         </span>
         <input id="background" type="checkbox" role="switch" checked aria-labelledby="backgroundLabel" aria-describedby="backgroundHelp" />
       </label>
+      <p id="storageInfo" hidden></p>
       <p id="settingsStatus" role="status">自动保存在此浏览器，从下一条消息起生效。</p>
     </dialog>
     <dialog id="dialog">

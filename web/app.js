@@ -333,6 +333,7 @@ function renderTurn(t, i) {
   const active = t.status === "working"
   const steps = events.filter((e) => e.kind === "model")
   const lines = []
+  if (t.recovered) lines.push(`<div class="runNote recovered">${icon("History")}已从检查点恢复 · 沿用已保存的工具结果</div>`)
   if (t.freshContext) lines.push('<div class="runNote">本轮开始使用新的服务端上下文，之前的记录仅供查看。</div>')
   if (t.mode === "background" && active) {
     lines.push(`<div class="runNote">${icon("Layers")}后台运行中 · 可切换对话或刷新页面</div>`)
@@ -420,7 +421,7 @@ function renderEvent(e, i, t) {
   const open = expanded.has(i)
   const incomplete = e.ms == null
   const active = incomplete && t.status === "working"
-  const duration = active ? "运行中" : incomplete ? "未完成" : time(e.ms)
+  const duration = e.interrupted ? "服务中断" : active ? "运行中" : incomplete ? "未完成" : time(e.ms)
   const label = tool ? e.name : "模型调用 · 第 " + e.step + " 步"
   let detail = line("开始偏移", "+" + Math.round(e.offset) + " ms")
   let sub
@@ -506,7 +507,7 @@ function renderTrace() {
     <span class="badge ${degraded ? "stopped" : t.status}">${degraded ? "仅返回来源" : statusText[t.status]}</span></div>
     <div class="traceLabel" title="${esc(t.question)}">${esc(t.question)}</div>
     ${t.traceId ? `<button class="traceId" data-log-id="${esc(t.traceId)}" aria-label="复制完整日志 ID" title="复制日志 ID · ${esc(t.traceId)}">日志 ID <code>${esc(t.traceId.slice(0, 8))}…${esc(t.traceId.slice(-4))}</code>${icon("Copy")}</button>` : ""}
-    ${t.runId ? line(t.mode === "background" ? "后台执行" : "前台执行", t.runId.slice(0, 8) + "… · 事件 " + t.seq) : ""}
+    ${t.runId ? line(t.mode === "background" ? "后台执行" : "前台执行", t.runId.slice(0, 8) + "… · 序号 " + t.seq) : ""}
     <div class="metrics">
       <div><small>总耗时</small><b id="duration">${esc(time(t.ms))}</b></div>
       <div><small>工具调用</small><b>${executions} 次</b></div>
@@ -530,6 +531,13 @@ function receive(t, data) {
   const last = t.events[t.events.length - 1]
   t.ms = data.offset ?? t.ms
   switch (data.type) {
+    case "run_recovered":
+      t.recovered = true
+      if (last?.kind === "model" && !last.action) {
+        last.text = last.reasoning = ""
+        last.interrupted = true
+      }
+      break
     case "model_start":
       t.events.push({
         kind: "model",
@@ -815,7 +823,7 @@ $("help").onclick = () =>
     "试试「洛杉矶和纽约现在几点？」或「2026/01/15 是星期几？」。在模拟模式下，展开「执行轨迹」可查看同一步的两次查询，或日期格式修正过程。",
     "对话记录和访问凭证保存在当前标签页。服务端为每个模型模式保留最近的完整轮次，最多 12 轮、120 条消息。在线模式会将上下文发送至 DeepSeek。",
     "在侧栏「设置」中管理联网搜索和后台运行，两项默认开启。联网搜索会向 Exa 发送检索词和网页链接。客服对话自动暂停联网。模拟模型可用「搜索」加公开关键词进行检索。",
-    "后台运行允许切换对话或刷新页面，停止按钮会主动取消任务。服务重启或会话闲置 30 分钟后，内存中的执行记录会失效。",
+    "后台运行允许切换对话或刷新页面，停止按钮会主动取消任务。恢复时只使用已完整保存的工具结果。缺少回执时，请先核对执行轨迹。",
     "按 ⌘ / Ctrl + K 新建对话，Enter 发送，Shift + Enter 换行。",
   ])
 $("cancel").onclick = () => $("dialog").close()
@@ -866,7 +874,10 @@ document.addEventListener("click", (e) => {
       }
     })
   }
-  if (d.prompt) submit(d.prompt)
+  if (d.prompt) {
+    autoSize(d.prompt)
+    $("question").focus()
+  }
   if (d.choice !== undefined) {
     const entry = sop06?.choices[Number(d.choice)]
     if (entry) submit("确认并查询 " + entry.label, { tool: "query_transactions", transactionChoice: entry.choice })
@@ -908,6 +919,10 @@ fetch("/api/status")
   .then((r) => r.json())
   .then((status) => {
     setModelOptions(status)
+    $("storageInfo").hidden = false
+    $("storageInfo").textContent = status.persistent
+      ? "普通会话与工具结果在本机保存 7 天（按最后访问计）。保留当前标签页，重启后可继续对话。启用客服工具后，该会话改为仅内存保存。"
+      : "当前仅在内存中保存会话，服务重启后上下文将失效。"
     const row = tool => `
       <label><span><b>${esc(tool.name)}</b><small>${esc(tool.description)}</small></span>
         <input type="checkbox" value="${esc(tool.name)}" ${tool.source === "cc06" ? "data-cc06" : "checked"}>

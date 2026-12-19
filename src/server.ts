@@ -27,6 +27,7 @@ const files = new Map([
   ["/style.css", ["web/style.css", "text/css"]],
   ["/app.js", ["web/app.js", "text/javascript"]],
   ["/runs.js", ["web/runs.js", "text/javascript"]],
+  ["/horizon.svg", ["web/horizon.svg", "image/svg+xml"]],
   ["/bee.svg", ["web/bee.svg", "image/svg+xml"]],
   ["/icons.js", ["node_modules/lucide/dist/umd/lucide.min.js", "text/javascript"]],
   ["/markdown.js", ["node_modules/markdown-it/dist/markdown-it.min.js", "text/javascript"]],
