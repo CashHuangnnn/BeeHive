@@ -221,4 +221,4 @@ grep -hF -- '<请求 ID>' logs/beehive.jsonl*
 | `npm run test:http` | HTTP 接口、并发、中断、MCP 握手、分页、超时与跨进程恢复 | 本机临时端口，使用替身服务 |
 | `npm run mcp:smoke` | 客户识别、未核验查询拦截和跨对话隔离 | 本机 CC06 服务及相邻 BumbleBee 仓库的合成样例，会创建模拟业务会话 |
 
-**技术文档**　[执行循环](01-agent-loop.md) · [日志与追踪](02-logging.md) · [工具系统](03-tool-system.md) · [CC06 会话管理](04-cc06.md) · [多工具调度与失败恢复](05-tool-execution.md) · [SOP06 流程与权限](06-sop06.md) · [联网检索与回答恢复](07-web-research.md) · [会话与运行控制](08-session-runs.md)
+**技术文档**　[执行循环](01-agent-loop.md) · [日志与追踪](02-logging.md) · [工具系统](03-tool-system.md) · [CC06 会话管理](04-cc06.md) · [多工具调度与失败恢复](05-tool-execution.md) · [SOP06 流程与权限](06-sop06.md) · [联网检索与回答恢复](07-web-research.md) · [会话与运行控制](08-session-runs.md) · [持久化执行与故障恢复](09-durable-execution.md)

@@ -87,7 +87,11 @@ export class SessionStore {
   }
 
   private write(sql: string, ...args: Value[]) {
-    return this.db.prepare(sql).run(...args).changes
+    try {
+      return this.db.prepare(sql).run(...args).changes
+    } catch {
+      throw new RunError(503, "STORAGE_ERROR", "本机会话库写入失败，请检查磁盘可用空间和文件权限")
+    }
   }
 
   private transaction(action: () => void) {

@@ -16,7 +16,7 @@ import { resumeTurn } from "./resume"
 import { RunError, type RunController, type RunEvent } from "./run"
 import { prepareTurn, source, type OnlineModel, type Integrations } from "./turn"
 import { createDeepSeekModel } from "./deepseek"
-import { loadDeepSeekKey } from "./config"
+import { loadDeepSeekKey, loadSetting } from "./config"
 import { models, efforts, defaultModel, defaultEffort } from "./models"
 
 const port = Number(process.env.PORT || 4319)
@@ -230,8 +230,8 @@ export function createBeeHiveServer(
   const http = createServer((req, res) => handleRequest(req, res, log, onlineModel, integrations, sessions))
   if (store) {
     http.once("listening", () => sessions.restore(log, resumeTurn(onlineModel)))
-    http.once("close", () => store.close())
   }
+  http.once("close", () => sessions.close())
   return http
 }
 
@@ -240,7 +240,7 @@ const logger = createLogger({
   directory: process.env.LOG_FILE === "off" ? undefined : join(root, "logs"),
 })
 const integrations: Integrations = {}
-const database = require.main === module && process.env.BEEHIVE_PERSISTENCE !== "off"
+const database = require.main === module && loadSetting("BEEHIVE_PERSISTENCE") !== "off"
   ? join(root, ".beehive", "sessions.sqlite") : undefined
 export const server = createBeeHiveServer(logger.log, undefined, integrations, database)
 

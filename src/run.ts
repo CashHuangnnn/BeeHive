@@ -79,7 +79,13 @@ export class RunController {
   get status() { return this.state }
   get seq() { return this.sequence }
   get size() { return this.bytes }
-  get ended() { return this.state !== "created" && this.state !== "running" }
+  get ended() { return this.abort.signal.aborted || (this.state !== "created" && this.state !== "running") }
+
+  // 服务关闭时只撤销本进程的执行权。不要把用户尚未取消的后台任务改写成已取消。
+  suspend() {
+    this.listeners.clear()
+    if (!this.ended) this.abort.abort()
+  }
 
   start(work: Work) {
     if (this.state !== "created") throw new Error("执行已启动")

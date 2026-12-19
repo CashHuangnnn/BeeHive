@@ -6,8 +6,9 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "
 import type { AddressInfo } from "net"
 import { tmpdir } from "os"
 import { join } from "path"
-import { SessionStore } from "./persistence"
+import { retention, SessionStore } from "./persistence"
 import { createBeeHiveServer } from "./server"
+import { resumeTurn } from "./resume"
 import { SessionManager } from "./session"
 import { startAgentTrace } from "./trace"
 import type { Answer } from "./run"
@@ -119,6 +120,7 @@ async function restartTest() {
     }
     await boot()
     const result = await post("runs/snapshot", a.auth, a.key)
+    assert.equal((await post("runs/events", a.auth, { ...a.key, after: a.snapshot.seq }, 409)).code, "SNAPSHOT_REQUIRED")
     assert.equal(result.runId, a.snapshot.runId)
     assert.equal(result.status, "completed")
     assert(result.seq > a.snapshot.seq)
@@ -172,6 +174,59 @@ async function storageTest() {
     session.start(randomUUID(), "background", randomUUID(), log, () => ({ business: true, work: async () => answer }))
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(store.headers(Date.now()).length, 0)
+    store.record = record
+    let now = Date.now()
+    const open = () => new SessionManager(() => now, undefined, store)
+    const original = open()
+    const idle = original.create(true)
+    const durable = original.get(idle.sessionId, "Bearer " + idle.token)
+    const start = (mode: "foreground" | "background", id = randomUUID()) =>
+      durable.start(id, mode, randomUUID(), log, () => ({ business: false, work: async () => answer }))
+    const evicted = randomUUID()
+    start("background", evicted)
+    await new Promise(resolve => setImmediate(resolve))
+    for (let i = 0; i < 13; i++) {
+      start("background")
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    assert.equal(store.load(idle.sessionId).length, 4)
+    const running = (mode: "foreground" | "background") => {
+      const entry = original.create(true)
+      const item = original.get(entry.sessionId, "Bearer " + entry.token)
+      const { run } = item.start(randomUUID(), mode, randomUUID(), log, () => ({
+        business: false,
+        work: async (_signal, emit, save) => {
+          emit({ type: "model_start", step: 1, messages: 1, tools: ["get_time"] })
+          save?.({ version: 1, profile: "general", deadline: now + 100, step: 1, remainingCalls: 11, messages: [
+            { type: "user", text: "几点了" },
+            { type: "tool_call", name: "get_time", callId: "clock", args: {} },
+            { type: "tool_result", name: "get_time", callId: "clock", value: "12:00:00" },
+          ] })
+          return wait()
+        },
+      }))
+      return { ...entry, runId: run.id }
+    }
+    const expired = running("background")
+    const foreground = running("foreground")
+    await new Promise(resolve => setImmediate(resolve))
+    now += 101
+    const after = open()
+    after.restore(log, resumeTurn(() => { throw new Error("过期与前台任务均禁止重新调用模型") }))
+    const restored = after.get(idle.sessionId, "Bearer " + idle.token)
+    assert.equal(restored.history("新问题").length, 24)
+    assert.throws(() => restored.find(undefined, evicted), { code: "NOT_FOUND" })
+    assert.throws(() => restored.start(evicted, "background", randomUUID(), log,
+      () => ({ business: false, work: async () => answer })), { code: "DUPLICATE_MESSAGE" })
+    const ended = after.get(expired.sessionId, "Bearer " + expired.token).find(expired.runId).snapshot()
+    assert.equal(ended.status, "failed")
+    const last = ended.events[ended.events.length - 1]
+    assert(last.type === "error" && last.code === "EXPIRED")
+    assert.equal(after.get(foreground.sessionId, "Bearer " + foreground.token).find(foreground.runId).status, "cancelled")
+    now += retention
+    assert.throws(() => after.get(idle.sessionId, "Bearer " + idle.token), { code: "NOT_FOUND" })
+    assert.equal(store.headers(now).length, 0)
+    console.log("持久化状态测试通过，覆盖提交失败、客服隔离、历史裁剪、检查点过期、前台取消与数据清理")
   } finally {
     store.close()
     rmSync(directory, { recursive: true, force: true })

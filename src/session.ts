@@ -3,7 +3,6 @@ import { errorDetails } from "./errors"
 import type { Log } from "./logger"
 import type { Message } from "./loop"
 import { RunController, RunError, type RunMode, type Work } from "./run"
-
 import { retention, type Identity, type SessionStore, type StoredRun } from "./persistence"
 
 export type Resume = (session: Session, saved: StoredRun, log: Log) => { work: Work; step: number } | undefined
@@ -20,10 +19,11 @@ export class Session {
   private turns: { messages: Message[]; length: number }[] = []
   private business = false
   private touched: number
+  private persistedAt: number
 
   constructor(readonly mock: boolean, private readonly now: () => number,
     private readonly store?: SessionStore, readonly id: string = randomUUID()) {
-    this.touched = now()
+    this.persistedAt = this.touched = now()
   }
 
   get chatKey() { return "managed:" + this.id }
@@ -32,7 +32,10 @@ export class Session {
   get lastAccess() { return this.touched }
   touch() {
     const time = this.now()
-    if (!this.business && time - this.touched >= 60_000) this.store?.touch(this.id, time)
+    if (!this.business && time - this.persistedAt >= 60_000) {
+      this.store?.touch(this.id, time)
+      this.persistedAt = time
+    }
     this.touched = time
   }
 
@@ -72,7 +75,7 @@ export class Session {
     if (typeof messageId !== "string" || !uuid.test(messageId) || !["foreground", "background"].includes(mode)) {
       throw new RunError(400, "INVALID_RUN", "请提供有效的消息 ID 与运行模式")
     }
-    const fingerprint = request && !this.business ? digest(JSON.stringify(request)) : ""
+    const fingerprint = request ? digest(JSON.stringify(request)) : ""
     if (this.messages.has(messageId) && this.messages.get(messageId) !== fingerprint) {
       throw new RunError(409, "MESSAGE_CONFLICT", "消息 ID 已用于不同的请求")
     }
@@ -108,7 +111,7 @@ export class Session {
         if (event.type === "done") this.turns = this.withTurn(event.messages)
         this.cursor = ended.seq
         this.active = undefined
-        this.touched = this.now()
+        this.persistedAt = this.touched = this.now()
         this.trimRuns()
         log(cause ? "error" : "info", "run.end", { runId: ended.id, mode: identity.mode, status: ended.status,
           seq: ended.seq, ...(cause ? errorDetails(cause) : {}) })
@@ -118,12 +121,13 @@ export class Session {
 
   restore(touched: number, history: Message[][], log: Log, resume: Resume) {
     if (!this.store) throw new Error("未配置会话存储")
-    this.touched = touched
+    this.persistedAt = this.touched = touched
     for (const messages of history) this.turns = this.withTurn(messages)
     for (const item of this.store.submissions(this.id)) this.messages.set(item.messageId, item.fingerprint)
     for (const saved of this.store.load(this.id)) {
       const write: Log = (level, name, fields) => log(level, name, { ...fields, traceId: saved.traceId })
-      const run = this.controller({ ...saved, fingerprint: this.messages.get(saved.messageId)! }, write, saved)
+      const { cursor, messageId, traceId, mode } = saved
+      const run = this.controller({ cursor, messageId, traceId, mode, fingerprint: this.messages.get(messageId)! }, write, saved)
       this.runs.set(run.id, run)
       this.cursor = run.seq
       if (run.ended) continue
@@ -146,6 +150,8 @@ export class Session {
     }
   }
 
+  suspend() { this.active?.suspend() }
+
   private trimRuns() {
     let bytes = 0, count = 0
     for (const run of [...this.runs.values()].reverse()) {
@@ -162,6 +168,12 @@ export class SessionManager {
     private readonly store?: SessionStore) {}
 
   get persistent() { return !!this.store }
+
+  close() {
+    for (const { session } of this.entries.values()) session.suspend()
+    this.entries.clear()
+    this.store?.close()
+  }
 
   restore(log: Log, resume: Resume) {
     if (!this.store) return
