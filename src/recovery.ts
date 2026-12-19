@@ -2,6 +2,12 @@ import { AgentError } from "./errors"
 
 // 只向模型和页面公开固定文案。上游异常文本、堆栈、原始参数不进入错误结果。
 const feedback = {
+  FETCH_CAP: ["correct", "请求读取的页数超出剩余额度，整批未执行。请按当前额度重选最相关的来源，或直接回答。"],
+  CALL_CAP: ["correct", "请求数量超过当前可用额度，整批未执行。请缩小请求范围，或直接回答。"],
+  BATCH_SKIPPED: ["report", "同批其他请求超出额度，本项也未执行。"],
+  FETCH_UNAVAILABLE: ["report", "本页正文读取失败。请保留其余来源，使用摘要时明确说明，勿声称已核对原文。"],
+  SEARCH_UNAVAILABLE: ["report", "本次联网检索未成功，请稍后重试。没有可引用的搜索结果。"],
+  SEARCH_LIMIT: ["report", "Exa 搜索服务已限流，请稍后再试。本次没有取得检索结果。"],
   INVALID_TOOL_ARGS: ["correct", "参数不符合工具声明。请根据原问题和 Schema 只修正失败的调用，缺少信息时询问用户，不要猜测。"],
   INVALID_DATE: ["ask_user", "日历中没有这个日期，请用户确认年月日。"],
   CC06_IDENTIFY: ["ask_user", "请在当前对话中先识别测试客户。仅在工具面板填写模拟证件号。"],
@@ -36,6 +42,7 @@ export function classify(err: unknown, readOnly: boolean): ToolIssue | undefined
   if (!(err instanceof AgentError)) return readOnly ? issue("TOOL_FAILED") : undefined
   if (err.code === "INVALID_TOOL_ARGS") return issue(err.businessCode === "INVALID_DATE" ? "INVALID_DATE" : "INVALID_TOOL_ARGS")
   if (err.code === "CC06_IDENTIFY" || err.code === "CC06_INPUT") return issue(err.code)
+  if (err.code === "SEARCH_UNAVAILABLE" || err.code === "SEARCH_LIMIT" || err.code === "FETCH_UNAVAILABLE") return issue(err.code)
   if (err.code === "TOOL_TIMEOUT") return issue(readOnly ? "TOOL_TIMEOUT" : "OUTCOME_UNKNOWN")
   if (isTransient(err) || (err.code === "MCP_HTTP" && err.upstreamStatus === 429)) {
     return issue(readOnly ? "TOOL_UNAVAILABLE" : "OUTCOME_UNKNOWN")

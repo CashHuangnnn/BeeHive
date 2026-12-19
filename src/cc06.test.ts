@@ -8,7 +8,7 @@ async function test() {
   const recorded: ToolArgs[] = []
   const idNumber = "0000000000000001"
   const otp = "000012"
-  const definitions: ToolInfo[] = ["identify_customer", "verify_otp", "get_card_info", "unexpected"].map(name => ({
+  const definitions: ToolInfo[] = ["identify_customer", "send_otp", "verify_otp", "get_card_info", "unexpected"].map(name => ({
     name, description: "untrusted",
     inputSchema: {
       type: "object", additionalProperties: false,
@@ -25,6 +25,7 @@ async function test() {
       const data = { status: "IDENTIFIED", session_id: "exp_" + recorded.length, id_number: args.id_number }
       return { content: [{ type: "text", text: JSON.stringify({ status: "success", data }) }] }
     }
+    if (name === "send_otp") return { structuredContent: { status: "success", data: { status: "SENT" } } }
     if (name === "verify_otp") return { structuredContent: { status: "success", data: { status: "VERIFIED", echo: otp } } }
     return { isError: true, structuredContent: { status: "error", error: { code: "AUTH_REQUIRED", message: otp } } }
   })
@@ -46,14 +47,20 @@ async function test() {
   assert.doesNotMatch(JSON.stringify(badCredential), /bad-secret/)
   assert.equal(recorded.length, 1)
   await invoke("b", "identify_customer", {}, { idNumber })
+  await assert.rejects(invoke("a", "send_otp"), { code: "TOOL_DENIED" })
+  await assert.rejects(invoke("a", "verify_otp", {}, { otp }), { code: "TOOL_DENIED" })
+  await invoke("a", "send_otp", {}, { approvedAction: "send_otp" })
   const verify = await invoke("a", "verify_otp", {}, { otp })
-  assert.deepEqual(recorded[2], { session_id: "exp_1", otp })
+  assert.deepEqual(recorded[3], { session_id: "exp_1", otp })
   // 浮点耗时里可能偶然出现 000012，只排除数字计时字段，仍检查所有工具数据。
   const visible = JSON.stringify({ events, first, verify }, (k, v) => k === "ms" && typeof v === "number" ? undefined : v)
   assert(!visible.includes(otp))
   assert.doesNotMatch(visible, /exp_|0000000000000001/)
-  await assert.rejects(invoke("b", "get_card_info"), { code: "MCP_TOOL", message: /AUTH_REQUIRED）$/ })
-  assert.deepEqual(recorded[3], { session_id: "exp_2" })
+  await assert.rejects(invoke("b", "get_card_info"), { code: "TOOL_DENIED" })
+  await assert.rejects(invoke("a", "get_card_info"), { code: "MCP_TOOL", message: /AUTH_REQUIRED）$/ })
+  assert.deepEqual(recorded[4], { session_id: "exp_1" })
+  assert.equal(cc.view("a").phase, "blocked")
+  assert.equal(cc.view("b").phase, "identified")
   console.log("CC06 测试通过，覆盖远程准入、宿主参数校验、脱敏、独立会话和业务拒绝")
 }
 

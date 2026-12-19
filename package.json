@@ -7,8 +7,8 @@
     "start": "tsc && node dist/demo.js",
     "deepseek": "tsc && node dist/demo.js --deepseek",
     "mock": "tsc && node dist/demo.js --mock",
-    "test": "tsc && node dist/config.test.js && node dist/loop.test.js && node dist/tools.test.js && node dist/cc06.test.js && node dist/deepseek.test.js && node dist/web.test.js && node dist/multi.test.js && node dist/scheduler.test.js && node dist/logger.test.js",
-    "test:http": "tsc && node dist/server.test.js && node dist/mcp.test.js"
+    "test": "tsc && node dist/config.test.js && node dist/loop.test.js && node dist/session.test.js && node dist/tools.test.js && node dist/search.test.js && node dist/research.test.js && node dist/web-recovery.test.js && node dist/cc06.test.js && node dist/sop06.test.js && node dist/deepseek.test.js && node dist/web.test.js && node dist/multi.test.js && node dist/scheduler.test.js && node dist/logger.test.js",
+    "test:http": "tsc && node dist/server.test.js && node dist/run-http.test.js && node dist/mcp.test.js && node dist/durability.test.js"
   },
   "devDependencies": {
     "@types/node": "16.18.126",

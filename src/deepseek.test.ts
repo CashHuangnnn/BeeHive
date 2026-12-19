@@ -2,8 +2,30 @@ import { strict as assert } from "assert"
 import { createDeepSeekModel } from "./deepseek"
 import { runTurn } from "./loop"
 import { calendarTools } from "./calendar"
+import { efforts, models, modelSettings } from "./models"
+import { loadPrices } from "./trace"
 
 async function test() {
+  assert.deepEqual(modelSettings({}), { model: "deepseek-flash", thinking: true, reasoningEffort: "low" })
+  assert.equal(modelSettings({ thinking: false }).reasoningEffort, "none")
+  for (const model of Object.keys(models)) {
+    for (const reasoningEffort of Object.keys(efforts)) {
+      const selected = modelSettings({ model, reasoningEffort })
+      const adapter = createDeepSeekModel("offline", async (_, body) => {
+        const request = body as { model: string; thinking: object; reasoning_effort?: string }
+        assert.equal(request.model, model)
+        assert.deepEqual(request.thinking, { type: reasoningEffort === "none" ? "disabled" : "enabled" })
+        if (reasoningEffort === "none") assert(!("reasoning_effort" in request))
+        else assert.equal(request.reasoning_effort, reasoningEffort)
+        return { choices: [{ finish_reason: "stop", message: { content: "ok" } }] }
+      }, { ...selected, emit() {} })
+      await runTurn("验证参数", adapter, new Map())
+    }
+  }
+  const flashPrices = (key: string) => key.startsWith("DEEPSEEK_PRO_") ? undefined : "2"
+  assert.equal(loadPrices(flashPrices)?.input, 2)
+  assert.equal(loadPrices(flashPrices, "deepseek-v4-pro"), undefined)
+  assert.equal(loadPrices(key => key.startsWith("DEEPSEEK_PRO_") ? "5" : "2", "deepseek-v4-pro")?.output, 5)
   // 模拟 HTTP 层，验证完整的两次请求。测试不会联网。
   const call = { id: "call_42", type: "function", function: { name: "get_time", arguments: "{}" } }
   const tools = new Map([["get_time", { description: "查时间", policy: { kind: "read" as const }, run: async () => "12:34:56" }]])

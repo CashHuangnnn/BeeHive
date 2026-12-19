@@ -33,16 +33,17 @@ async function smoke() {
   console.log("对话 A · identify_customer → IDENTIFIED，未向模型返回业务会话 ID")
   for (const key of [chat, randomUUID()]) {
     const selected = selectTools(cc06.bind(tools, key), ["get_card_info"])
-    const messages = await runTurn("查询测试卡片", mockModel, selected, 4, { prior: key === chat ? prior : [] })
-    const outcome = messages[2]
-    const code = outcome?.type === "tool_result" && outcome.error?.code
-    if (key === chat && code && ["AUTH_REQUIRED", "AUTH_LEVEL_INSUFFICIENT", "AUTH_FACTOR_REQUIRED"].includes(code)) {
-      console.log("对话 A · get_card_info → " + code + "，已回传模型并引导核验")
-    } else if (key !== chat && code === "CC06_IDENTIFY") {
-      console.log("对话 B · 无业务会话，已在发起请求前拦截并提示先识别客户")
-    } else {
-      throw new AgentError("MCP_TOOL", "前置核验检查结果不符合预期")
+    const phase = cc06.view(key).phase
+    if (phase !== (key === chat ? "identified" : "identify")) throw new AgentError("CC06_SESSION", "客户状态未正确隔离")
+    let started = false
+    try {
+      await runTurn("查询测试卡片", async () => ({ type: "tool_call", name: "get_card_info", callId: "denied" }),
+        selected, 4, { prior: key === chat ? prior : [], onEvent: e => { if (e.type === "tool_start") started = true } })
+      throw new AgentError("MCP_TOOL", "未核验时调用意外通过")
+    } catch (error) {
+      if (started || !(error instanceof AgentError) || error.code !== "TOOL_DENIED") throw error
     }
+    console.log(key === chat ? "对话 A · 已识别，未核验查卡请求在宿主拦截" : "对话 B · 未识别，未继承对话 A 的权限")
   }
 }
 

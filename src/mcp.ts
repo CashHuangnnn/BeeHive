@@ -1,4 +1,5 @@
 import { request, type IncomingMessage } from "http"
+import { request as requestHttps } from "https"
 import { AgentError } from "./errors"
 import type { ToolArgs, ToolInfo } from "./tools"
 
@@ -9,7 +10,7 @@ export type McpResult = {
 }
 export type McpCall = (name: string, args: ToolArgs, signal?: AbortSignal) => Promise<McpResult>
 
-// BumbleBee Hub 支持的 Streamable HTTP 子集。只发起请求，不订阅后台通知。
+// Streamable HTTP 子集。只发起请求，不订阅后台通知。
 const version = "2025-11-25"
 const invalid = () => new AgentError("MCP_PROTOCOL", "MCP 响应格式或协议版本不兼容")
 
@@ -38,7 +39,10 @@ async function readReply(res: IncomingMessage, id: number) {
   throw invalid()
 }
 
-export function createMcpClient(url: string, authorization: string, timeoutMs = 15_000) {
+export function createMcpClient(url: string, authorization?: string, timeoutMs = 15_000) {
+  const protocol = new URL(url).protocol
+  if (protocol !== "https:" && protocol !== "http:") throw new AgentError("MCP_CONFIG", "不支持的 MCP 协议")
+  const send = protocol === "https:" ? requestHttps : request
   // 每次发现/调用独立握手并释放 Hub 会话，CRM 会话由上层维护。写操作不自动重试。
   async function session<T>(
     job: (rpc: (method: string, params: object) => Promise<any>) => Promise<T>,
@@ -50,11 +54,11 @@ export function createMcpClient(url: string, authorization: string, timeoutMs = 
       const closing = method === "DELETE"
       const notify = method === "notifications/initialized"
       const id = notify ? undefined : ++sequence
-      const req = request(url, {
+      const req = send(url, {
         method: closing ? "DELETE" : "POST",
         signal: closing ? undefined : signal,
         headers: {
-          Authorization: authorization,
+          ...(authorization ? { Authorization: authorization } : {}),
           Accept: "application/json, text/event-stream",
           "Content-Type": "application/json",
           ...(method === "initialize" ? {} : { "MCP-Protocol-Version": version }),
@@ -71,7 +75,7 @@ export function createMcpClient(url: string, authorization: string, timeoutMs = 
         })
         const status = res.statusCode ?? 0
         if (status < 200 || status >= 300) {
-          throw new AgentError("MCP_HTTP", "MCP Hub 请求失败（HTTP " + status + "）", status)
+          throw new AgentError("MCP_HTTP", "MCP 请求失败（HTTP " + status + "）", status)
         }
         if (closing || notify) return
         if (method === "initialize") {
@@ -87,7 +91,7 @@ export function createMcpClient(url: string, authorization: string, timeoutMs = 
         if (signal?.aborted) throw new Error("已停止生成")
         if (err instanceof AgentError) throw err
         if (err instanceof SyntaxError) throw invalid()
-        throw new AgentError("MCP_HTTP", "连接 MCP Hub 失败，请检查本机服务")
+        throw new AgentError("MCP_HTTP", "连接 MCP 服务失败，请检查网络和服务状态")
       } finally {
         clearTimeout(timer)
         req.destroy()

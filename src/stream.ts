@@ -1,15 +1,19 @@
 import type { Completion } from "./deepseek"
+import type { Effort, ModelId } from "./models"
 import { MAX_BATCH } from "./tools"
-import { AgentError } from "./errors"
+import { AgentError, ModelRejection } from "./errors"
 
 export const MAX_RESPONSE_BYTES = 2_000_000
 
 export type ProviderEvent =
   | { type: "delta"; field: "reasoning" | "text"; value: string }
-  | { type: "usage"; input: number; output: number; reasoning: number; requestId?: string }
+  | { type: "usage"; input: number; output: number; reasoning: number; cached?: number; requestId?: string }
 
 export type StreamOptions = {
+  model?: ModelId
+  reasoningEffort?: Effort
   thinking: boolean
+  maxTokens?: number
   signal?: AbortSignal
   emit: (event: ProviderEvent) => void
 }
@@ -68,7 +72,7 @@ export async function readStream(
       for (const fragment of delta?.tool_calls ?? []) {
         const index = fragment?.index
         if (!Number.isSafeInteger(index) || index < 0) throw new AgentError("MODEL_PROTOCOL", "工具调用索引无效")
-        if (index >= MAX_BATCH) throw new AgentError("TOOL_LIMIT", "单步工具请求过多")
+        if (index >= MAX_BATCH) throw new ModelRejection("TOOL_LIMIT", "protocol_batch_cap", "单步工具请求过多")
         const calls: NonNullable<typeof message.tool_calls> = (message.tool_calls ??= [])
         const call = (calls[index] ??= { id: "", type: "", function: { name: "", arguments: "" } })
         if ((fragment.type != null && fragment.type !== "function") ||
@@ -91,6 +95,7 @@ export async function readStream(
           input: frame.usage.prompt_tokens,
           output: frame.usage.completion_tokens,
           reasoning: frame.usage.completion_tokens_details?.reasoning_tokens ?? 0,
+          cached: frame.usage.prompt_cache_hit_tokens ?? frame.usage.prompt_tokens_details?.cached_tokens,
           requestId: frame.id,
         })
       }

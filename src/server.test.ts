@@ -15,10 +15,12 @@ async function test() {
   // 注入替身，让本机 HTTP 测试可以复现上游失败和慢请求，不读取密钥。
   let replay: readonly Message[] = []
   const idNumber = "9999999999999999"
-  const cc06 = new Cc06(["identify_customer", "get_card_info"].map(name => ({
+  const cc06 = new Cc06(["identify_customer", "get_card_info", "send_otp", "backup_verification", "query_transactions"].map(name => ({
     name, description: "stub", inputSchema: {
       type: "object", additionalProperties: false,
-      properties: { language: { type: "string" }, session_id: { type: "string" }, id_number: { type: "string" } },
+      properties: { mode: { type: "string" }, occurred_on: { type: "string" }, event_id: { type: "string" },
+        card_last4: { type: "string" }, answer: { type: "string" }, fallback_reason: { type: "string" },
+        language: { type: "string" }, session_id: { type: "string" }, id_number: { type: "string" } },
     },
   })), async (name, args) => {
     if (name === "identify_customer") {
@@ -27,12 +29,38 @@ async function test() {
       return { structuredContent: { status: "success", data: { session_id: "exp_hidden", status: "IDENTIFIED" } } }
     }
     assert.equal(args.session_id, "exp_hidden")
+    const result = (data: object) => ({ structuredContent: { status: "success", data } })
+    if (name === "send_otp") return result({ status: "SENT" })
+    if (name === "backup_verification") {
+      if (args.fallback_reason === "SMS_UNAVAILABLE") return result({ status: "QUESTION", question: { text: "测试题" } })
+      assert.equal(args.answer, secret)
+      return result({ status: "VERIFIED", echo: secret })
+    }
+    if (name === "query_transactions") {
+      const item = { event_id: "id1", card_last4: "1234", merchant_name: "store", amount_minor: 65000,
+        currency: "IDR", occurred_at: "2026-11-05T09:00:01+08:00" }
+      if (args.mode === "SEARCH") return result({ mode: "SEARCH", matches: [item] })
+      assert.equal(args.mode, "DETAIL")
+      assert.equal(args.event_id, "id1")
+      assert.equal(args.card_last4, "1234")
+      return result({ ...item, mode: "DETAIL", status: "FAILED", debit_status: "NOT_DEBITED" })
+    }
     return { structuredContent: { status: "error", error: { code: "AUTH_REQUIRED" } } }
   })
-  const server = createBeeHiveServer(log, ({ emit, signal }) => async history => {
+  let searches = 0
+  const server = createBeeHiveServer(log, ({ emit, signal, maxTokens }) => async (history, tools, _, context) => {
     replay = history
     const input = history[0]
     assert(input.type === "user")
+    if (input.text === "summary-failed") {
+      assert.equal(maxTokens, 8192)
+      if (history.length === 1) {
+        assert.deepEqual(tools.map(t => t.name), ["web_search"])
+        return { type: "tool_call", name: "web_search", callId: "q", args: { query: "TypeScript 泛型" } }
+      }
+      assert.deepEqual(tools.map(t => t.name), context?.phase === "repair" ? [] : ["web_search", "web_fetch"])
+      return { type: "answer", text: "<｜｜DSML｜｜ calls>" }
+    }
     if (input.text === "stop") {
       await once(signal!, "abort")
       throw new Error("aborted")
@@ -42,16 +70,22 @@ async function test() {
     emit({ type: "delta", field: "text", value: secret })
     emit({ type: "usage", input: 42, output: 5, reasoning: 0, requestId: secret })
     return { type: "answer", text: secret }
-  }, { cc06 })
+  }, { cc06, search: async (name, args) => {
+    searches++
+    assert.equal(name, "web_search_exa")
+    assert.deepEqual(args, { query: "TypeScript 泛型", numResults: 5 })
+    return { content: [{ type: "text", text: "Title: 示例\nURL: https://example.org/\nHighlights:\n文档" }] }
+  } })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const { port } = server.address() as AddressInfo
   const records = (id: string) => lines.map(line => JSON.parse(line)).filter(r => r.traceId === id)
-  function send(body: string, stop = false, path = "/api/chat") {
+  function send(body: string, stop = false, path = "/api/chat", token?: string) {
     return new Promise<{ id: string; status: number; data: string }>((resolve, reject) => {
       const req = request({
         host: "127.0.0.1", port, method: "POST", path,
-        headers: { "Content-Type": "application/json", "X-BeeHive": "chat", "X-Trace-Id": secret },
+        headers: { "Content-Type": "application/json", "X-BeeHive": "chat", "X-Trace-Id": secret,
+          ...(token && { Authorization: "Bearer " + token }) },
       }, res => {
         const id = String(res.headers["x-trace-id"])
         let data = ""
@@ -90,24 +124,110 @@ async function test() {
     assert.equal(records(direct.id).find(r => r.event === "model.usage").input, 42)
     assert.equal(records(direct.id).find(r => r.event === "agent.end").toolCalls, 0)
     assert.deepEqual(JSON.parse(direct.data.split("\n")[0]).tools, ["get_time", "get_weekday"])
+    const defaults = records(direct.id).find(r => r.event === "agent.end")
+    assert.deepEqual([defaults.model, defaults.reasoningEffort], ["deepseek-flash", "low"])
+    const pro = await send(JSON.stringify({ question: secret, model: "deepseek-v4-pro", reasoningEffort: "high" }))
+    const selection = records(pro.id).find(r => r.event === "agent.end")
+    assert.deepEqual([selection.model, selection.modelVersion, selection.reasoningEffort],
+      ["deepseek-v4-pro", "DeepSeek-V4-Pro-0813", "high"])
+    for (const invalid of [{ model: "toString" }, { model: "DeepSeek-V4-Pro-0813" }, { model: ["deepseek-flash"] },
+      { reasoningEffort: "medium" }, { reasoningEffort: null }, { thinking: "false" },
+      { thinking: false, reasoningEffort: "max" }, { mock: true, model: "deepseek-v4-pro" }]) {
+      const bad = await send(JSON.stringify({ question: secret, ...invalid }))
+      assert.equal(bad.status, 400)
+      assert(!records(bad.id).some(r => r.event === "agent.start"))
+    }
     const chatId = "a1111111-2222-4333-8444-555555555555"
+    const managed = JSON.parse((await send('{"mock":true}', false, "/api/sessions")).data)
+    const managedPost = (path: string, body = {}) => send(JSON.stringify({ sessionId: managed.sessionId, ...body }),
+      false, path, managed.token)
+    const started = await managedPost("/api/runs", { mode: "foreground", messageId: chatId, idNumber,
+      tools: ["identify_customer"], question: "识别" })
+    assert.match(started.data, /IDENTIFIED/)
+    const snapshot = await managedPost("/api/runs/snapshot", { messageId: chatId })
+    assert(!snapshot.data.includes(idNumber) && !snapshot.data.includes("exp_hidden") && !snapshot.data.includes(managed.token))
+    assert.equal(JSON.parse((await managedPost("/api/cc06/state")).data).phase, "identified")
+    const legacyView = await send(JSON.stringify({ mock: true, chatId: managed.sessionId }), false, "/api/cc06/state")
+    assert.equal(JSON.parse(legacyView.data).phase, "identify")
+    assert.equal((await managedPost("/api/runs", { mode: "background", messageId: managed.sessionId,
+      tools: ["web_search"], question: "搜索" })).status, 400)
+    assert(!lines.join("").includes(managed.token))
     const identified = await send(JSON.stringify({
       question: "识别测试客户", chatId, idNumber, mock: true, tools: ["identify_customer"],
     }))
     const history = JSON.parse(identified.data.trim().split("\n").pop()!).messages
+    const lookup = (extra = {}) => send(JSON.stringify({
+      mock: true, tools: ["web_search"], question: "联网搜索 TypeScript 泛型", ...extra,
+    }))
+    assert.equal((await lookup({ chatId })).status, 400)
+    assert.equal((await lookup({ prior: history })).status, 400)
+    assert.equal((await lookup({ chatId, tools: ["web_search", "get_card_info"] })).status, 400)
+    assert.match((await lookup({ tools: true })).data, /请先开启/)
+    assert.equal(searches, 0)
+    const searched = await lookup()
+    const web = JSON.parse(searched.data.trim().split("\n").pop()!)
+    assert.match(web.messages[3].text, /example\.org/)
+    assert(!web.sop06)
+    assert.equal((await lookup({ prior: web.messages, tools: [] })).status, 200)
+    assert.equal(searches, 1)
+    assert.equal(web.metrics.sources, 1)
+    assert.equal(web.metrics.profile, "web")
+    assert.equal((await lookup({ tools: ["web_fetch"] })).status, 400)
+    const degraded = await lookup({ tools: ["web_search", "web_fetch"], question: "summary-failed", mock: false })
+    const summary = JSON.parse(degraded.data.trim().split("\n").pop()!)
+    assert.equal(summary.outcome, "degraded")
+    assert.equal(summary.metrics.rejected, 2)
+    assert.equal(summary.metrics.regenerations, 1)
+    assert.equal(summary.metrics.corrections, 0)
+    assert.equal(summary.metrics.searches, 1)
+    assert.match(summary.messages[3].text, /example\.org/)
+    assert(!degraded.data.includes("DSML"))
+    assert.equal(records(degraded.id).find(r => r.event === "agent.end").outcome, "degraded")
+    assert.deepEqual(records(degraded.id).filter(r => r.event === "model.end" && r.outcome === "rejected")
+      .map(r => [r.reason, r.nextAction]), [["markup_in_text", "regenerate"], ["markup_in_text", "fallback"]])
+    assert(!lines.join("").includes("TypeScript 泛型"))
     assert.match(identified.data, /IDENTIFIED/)
     assert(!identified.data.includes("exp_hidden") && !identified.data.includes(idNumber))
     const card = (chatId: string) => send(JSON.stringify({
       question: "查询测试卡片", prior: history, tools: ["get_card_info"], mock: true, chatId,
     }))
     const gated = await card(chatId)
-    assert.match(gated.data, /AUTH_REQUIRED/)
+    assert.match(gated.data, /已识别客户/)
     assert.match(gated.data, /"type":"done"/)
-    assert.equal(records(gated.id).find(r => r.event === "tool.end").code, "AUTH_REQUIRED")
-    assert.equal(records(gated.id).find(r => r.event === "agent.end").toolErrors, 1)
-    assert.match((await card(chatId.replace("a", "b"))).data, /先识别测试客户/)
+    assert.deepEqual(JSON.parse(gated.data.split("\n")[0]).tools, [])
+    assert.equal(records(gated.id).some(r => r.event === "tool.start"), false)
+    assert.match((await card(chatId.replace("a", "b"))).data, /识别客户/)
     assert.equal((await card("")).status, 400)
     assert(!lines.join("").includes("exp_hidden") && !lines.join("").includes(idNumber))
+    const cc = (name: string, question: string, extra = {}) =>
+      send(JSON.stringify({ mock: true, chatId, tools: [name], question, ...extra }))
+    const state = async (mock: boolean) => JSON.parse((await send(JSON.stringify({ chatId, mock }), false, "/api/cc06/state")).data)
+    assert.equal((await state(false)).phase, "identify")
+    assert.equal((await state(true)).phase, "identified")
+    await cc("send_otp", "发送模拟验证码")
+    assert.equal((await state(true)).phase, "identified")
+    await cc("send_otp", "发送模拟验证码", { approvedAction: "send_otp" })
+    await cc("backup_verification", "开始备用核验", { smsUnavailable: true })
+    assert.equal((await state(true)).phase, "backup")
+    assert.match((await state(true)).hint, /测试题/)
+    assert.equal((await cc("backup_verification", secret)).status, 400)
+    assert.equal((await cc("get_time", secret)).status, 400)
+    const check = await cc("backup_verification", secret, { backupAnswer: secret })
+    assert(!check.data.includes(secret))
+    assert.equal((await state(true)).phase, "verified")
+    const query = "query_transactions"
+    const found = await cc(query, "查询 2026-11-05 的交易")
+    const last = JSON.parse(found.data.trim().split("\n").pop()!)
+    assert(!found.data.includes("event_id"))
+    const transactionChoice = last.sop06.choices[0].choice
+    assert.equal((await state(true)).choices[0].choice, transactionChoice)
+    assert(!JSON.stringify(last.messages).includes(transactionChoice))
+    const detail = await cc(query, "确认", { transactionChoice, prior: last.messages })
+    assert.match(detail.data, /未扣款/)
+    assert(!detail.data.includes("event_id"))
+    assert.equal((await cc(query, "重放", { transactionChoice })).status, 400)
+    assert.equal((await state(true)).choices.length, 0)
+    assert(!lines.join("").includes(transactionChoice))
 
     const events = clock.data.trim().split("\n").map(line => JSON.parse(line))
     assert.deepEqual(events[0].tools, ["get_time"])
@@ -127,6 +247,11 @@ async function test() {
     assert.equal(records(multi.id).find(r => r.event === "agent.end").toolCalls, 2)
     assert.equal((await followUp(multiHistory)).status, 200)
     assert.deepEqual(replay.slice(0, multiHistory.length), multiHistory)
+    const repeat = await send(JSON.stringify({ question: "纽约和纽约现在几点？", mock: true }))
+    const repeated = repeat.data.trim().split("\n").map(line => JSON.parse(line))
+    assert.equal(repeated.filter(e => e.type === "tool_reused").length, 1)
+    const metrics = records(repeat.id).find(r => r.event === "agent.end")
+    assert.deepEqual([metrics.toolCalls, metrics.reused], [1, 1])
     const [user, group, first, second, answer] = multiHistory
     assert.equal((await followUp([user, group, second, first, answer])).status, 400)
     assert.equal((await followUp([user, group, first, answer])).status, 400)

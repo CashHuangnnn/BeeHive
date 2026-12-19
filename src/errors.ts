@@ -5,10 +5,20 @@ type ErrorCode =
   | "MCP_CONFIG" | "MCP_HTTP" | "MCP_TIMEOUT" | "MCP_PROTOCOL" | "MCP_TOOL" | "CC06_SESSION"
   | "MODEL_PROTOCOL" | "TOOL_LIMIT" | "TOOL_REPEAT" | "TOOL_TIMEOUT" | "TOOL_FAILED"
   | "TURN_TIMEOUT" | "CANCELLED" | "CC06_INPUT" | "CC06_IDENTIFY"
+  | "SEARCH_UNAVAILABLE" | "SEARCH_LIMIT" | "FETCH_UNAVAILABLE" | "INVALID_ANSWER" | "RESEARCH_TIMEOUT" | "MODEL_LENGTH"
 
 export class AgentError extends Error {
   constructor(readonly code: ErrorCode, message: string, readonly upstreamStatus?: number, readonly businessCode?: string) {
     super(message)
+  }
+}
+
+export type BudgetReason = "source_cap" | "fetch_cap" | "batch_cap" | "turn_call_cap" | "protocol_batch_cap"
+export type RejectionReason = BudgetReason | "empty_text" | "markup_in_text" | "markup_in_reasoning" | "tool_call_in_answer_only"
+
+export class ModelRejection extends AgentError {
+  constructor(code: "TOOL_LIMIT" | "INVALID_ANSWER", readonly reason: RejectionReason, message: string) {
+    super(code, message)
   }
 }
 

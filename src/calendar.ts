@@ -28,7 +28,7 @@ export function calendarTools(now = () => new Date()) {
   return registerTools([
     {
       name: "get_time",
-      policy: { kind: "read", parallel: true },
+      policy: { kind: "read", parallel: true, deduplicate: true },
       description: "查询本机或指定时区的当前时间，返回 HH:mm:ss。",
       inputSchema: {
         type: "object",
@@ -45,7 +45,7 @@ export function calendarTools(now = () => new Date()) {
     },
     {
       name: "get_weekday",
-      policy: { kind: "read", parallel: true },
+      policy: { kind: "read", parallel: true, deduplicate: true },
       description: "查询指定公历日期是星期几。",
       inputSchema: {
         type: "object",

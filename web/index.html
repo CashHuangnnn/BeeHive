@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/icons.js"></script>
     <script defer src="/markdown.js"></script>
+    <script defer src="/runs.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
@@ -34,6 +35,9 @@
       /></label>
       <div class="sideLabel">历史对话</div>
       <nav id="history" aria-label="历史对话"></nav>
+      <button id="openSettings" class="sideBottom" aria-haspopup="dialog" aria-controls="settings">
+        <i data-lucide="settings"></i>设置
+      </button>
       <button id="help" class="sideBottom"><i data-lucide="circle-help"></i>使用指南</button>
       <div class="local">
         <span class="localBadge"><i data-lucide="monitor"></i></span>
@@ -47,12 +51,13 @@
           <i data-lucide="panel-left"></i>
         </button>
         <div class="control">
-          <button id="modeButton" aria-expanded="false" aria-controls="modeMenu">
-            <i data-lucide="zap"></i><span id="mode">DeepSeek Flash</span><i data-lucide="chevron-down"></i>
+          <button id="modeButton" aria-expanded="false" aria-controls="modeMenu" disabled>
+            <i data-lucide="zap"></i><span id="mode">DeepSeek</span><small id="modeVersion" hidden></small><i data-lucide="chevron-down"></i>
           </button>
           <div id="modeMenu" class="popover" hidden>
-            <button data-mode="live"><b>DeepSeek Flash</b><small>在线 · 使用项目密钥</small></button>
-            <button data-mode="mock"><b>模拟模型</b><small>不调用 DeepSeek，实际执行所选工具</small></button>
+            <span class="menuLabel">选择模型</span>
+            <div id="onlineModels"></div>
+            <button data-model="mock"><b>模拟模型</b><small>本地规则 · 实际执行所选工具</small></button>
           </div>
         </div>
         <button id="toggleTrace" class="pill" aria-controls="inspector" aria-expanded="false">
@@ -93,15 +98,16 @@
             placeholder="给 BeeHive 发送消息…"
           ></textarea>
           <div class="toolbar">
-            <button
-              id="think"
-              type="button"
-              class="pill"
-              aria-pressed="true"
-              title="显示 DeepSeek 返回的思考内容"
-            >
-              <i data-lucide="brain"></i>深度思考
-            </button>
+            <div class="control">
+              <button id="think" type="button" class="pill" aria-expanded="false" aria-controls="effortMenu" disabled>
+                <i data-lucide="brain"></i><span id="effortLabel">思考强度</span><i data-lucide="chevron-down"></i>
+              </button>
+              <div id="effortMenu" class="popover" hidden>
+                <span class="menuLabel">思考强度</span>
+                <div id="effortOptions"></div>
+                <small>强度越高，通常耗时越长、消耗的 tokens 越多。</small>
+              </div>
+            </div>
             <div class="control">
               <button
                 type="button"
@@ -114,6 +120,7 @@
                 ><i data-lucide="chevron-down"></i>
               </button>
               <div class="popover" id="toolMenu" hidden>
+                <div id="sopHint" hidden></div>
                 <span class="menuLabel">本地工具</span>
                 <div id="toolList"></div>
                 <div id="cc06Inputs" hidden>
@@ -123,7 +130,14 @@
                   <label id="otpRow" hidden>模拟验证码
                     <input type="password" id="otp" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="off" />
                   </label>
-                  <small>仅随本轮交给本机后端，请勿填入聊天正文。</small>
+                  <label id="backupRow" hidden>备用核验答案
+                    <input type="password" id="backupAnswer" maxlength="500" placeholder="只提交本题答案" autocomplete="off" />
+                  </label>
+                  <small>凭证仅由本轮后端注入工具，请勿填入聊天正文。</small>
+                  <button type="button" id="submitCredential" hidden>提交本次凭证</button>
+                  <button type="button" id="approveSms" hidden>确认发送一次模拟短信</button>
+                  <button type="button" id="startBackup" hidden>收不到短信，开始备用核验</button>
+                  <button type="button" id="approveHandoff" hidden>确认提交转人工请求</button>
                 </div>
               </div>
             </div>
@@ -156,6 +170,30 @@
       </header>
       <div id="trace"></div>
     </aside>
+    <dialog id="settings" aria-labelledby="settingsTitle" closedby="any">
+      <header>
+        <h2 id="settingsTitle">设置</h2>
+        <button class="icon" id="closeSettings" aria-label="关闭设置"><i data-lucide="x"></i></button>
+      </header>
+      <label>
+        <span class="settingIcon"><i data-lucide="globe"></i></span>
+        <span>
+          <b id="webSearchLabel">联网搜索</b>
+          <small id="webSearchHelp">按需向 Exa 发送公开检索词和网页链接，获取最新资料。请勿输入隐私信息。</small>
+          <small id="webNotice" hidden></small>
+        </span>
+        <input id="webSearch" type="checkbox" role="switch" checked aria-labelledby="webSearchLabel" aria-describedby="webSearchHelp webNotice" />
+      </label>
+      <label>
+        <span class="settingIcon"><i data-lucide="layers"></i></span>
+        <span>
+          <b id="backgroundLabel">后台运行</b>
+          <small id="backgroundHelp">切换对话或刷新页面后，任务仍会继续。点击停止即可取消。</small>
+        </span>
+        <input id="background" type="checkbox" role="switch" checked aria-labelledby="backgroundLabel" aria-describedby="backgroundHelp" />
+      </label>
+      <p id="settingsStatus" role="status">自动保存在此浏览器，从下一条消息起生效。</p>
+    </dialog>
     <dialog id="dialog">
       <div id="dialogText"></div>
       <div id="actions"><button id="cancel">取消</button><button id="confirm">知道了</button></div>

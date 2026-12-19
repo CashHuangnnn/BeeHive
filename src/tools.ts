@@ -1,6 +1,6 @@
 import Ajv, { type SchemaObject } from "ajv"
 import { performance } from "perf_hooks"
-import { AgentError } from "./errors"
+import { AgentError, ModelRejection } from "./errors"
 import { backoff, cancelled, withDeadline } from "./deadline"
 import { isTransient, type ToolIssue } from "./recovery"
 
@@ -13,12 +13,16 @@ export type InputSchema = {
 }
 export type ToolInfo = { name: string; description: string; inputSchema: InputSchema }
 export type ToolPolicy = { timeoutMs?: number } & (
-  | { kind: "read"; parallel?: boolean; retry?: boolean }
+  | { kind: "read"; parallel?: boolean; retry?: boolean; deduplicate?: boolean }
   | { kind: "action" }
 )
 export type Tool = {
   description: string
   policy?: ToolPolicy
+  available?: () => boolean
+  // 检查本次操作权限，不参与历史回放或参数纠错。
+  authorize?: (args: ToolArgs) => void
+  modelSchema?: InputSchema
   inputSchema?: InputSchema
   check?: (args: ToolArgs) => void
   run: (args: ToolArgs, signal?: AbortSignal) => Promise<string>
@@ -27,13 +31,14 @@ export type ToolRegistry = ReadonlyMap<string, Tool>
 export const MAX_BATCH = 8
 export type ToolCall = { name: string; callId: string; args?: ToolArgs; invalidArgs?: true }
 export type ToolEvent =
+  | { type: "tool_reused"; step: number; name: string; callId: string; args: ToolArgs; value: string }
   | { type: "tool_start"; step: number; name: string; callId: string; args: ToolArgs }
   | { type: "tool_retry"; step: number; callId: string; delayMs: number }
   | { type: "tool_error"; step: number; name: string; callId: string; error: ToolIssue; ms: number; started: boolean }
   | { type: "tool_end"; step: number; callId: string; value: string; ms: number }
 
 export function checkBatch(calls: readonly ToolCall[]) {
-  if (!calls.length || calls.length > MAX_BATCH) throw new AgentError("TOOL_LIMIT", "单步工具数量超出范围")
+  if (!calls.length || calls.length > MAX_BATCH) throw new ModelRejection("TOOL_LIMIT", "protocol_batch_cap", "单步工具数量超出范围")
   const ids = new Set<string>()
   for (const call of calls) {
     if (typeof call?.callId !== "string" || !/^[!-~]{1,256}$/.test(call.callId) || ids.has(call.callId) ||
@@ -65,7 +70,7 @@ export function registerTools(definitions: (Tool & { name: string })[]): ToolReg
 
 export function describeTools(tools: ToolRegistry): ToolInfo[] {
   return Array.from(tools, ([name, tool]) => ({
-    name, description: tool.description, inputSchema: tool.inputSchema ?? empty,
+    name, description: tool.description, inputSchema: tool.modelSchema ?? tool.inputSchema ?? empty,
   }))
 }
 
@@ -97,7 +102,7 @@ export function validateArgs(tool: Pick<Tool, "inputSchema" | "check">, raw: unk
 export async function executeTool(
   tools: ToolRegistry,
   call: ToolCall,
-  context: { step: number; signal?: AbortSignal; onEvent?: (event: ToolEvent) => void; takeRetry?: () => boolean },
+  context: { step: number; signal?: AbortSignal; remaining?: number; onEvent?: (event: ToolEvent) => void; takeRetry?: () => boolean },
 ): Promise<string> {
   const { step, signal, onEvent } = context
   const { name, callId } = call
@@ -105,11 +110,13 @@ export async function executeTool(
   if (!tool) throw new AgentError("TOOL_DENIED", "未授权的工具")
   if (call.invalidArgs) throw new AgentError("INVALID_TOOL_ARGS", "工具参数必须是有效 JSON 对象")
   const args = validateArgs(tool, call.args)
+  tool.authorize?.(args)
   if (signal?.aborted) throw cancelled()
   const start = performance.now()
   onEvent?.({ type: "tool_start", step, name, callId, args })
   const policy = tool.policy
-  const value = await withDeadline(signal, policy?.timeoutMs ?? 15_000, new AgentError("TOOL_TIMEOUT", "工具执行超时"), async child => {
+  const timeout = Math.min(policy?.timeoutMs ?? 15_000, context.remaining ?? Infinity)
+  const value = await withDeadline(signal, timeout, new AgentError("TOOL_TIMEOUT", "工具执行超时"), async child => {
     try {
       return await tool.run(args, child)
     } catch (err) {

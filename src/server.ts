@@ -3,87 +3,129 @@ import { randomUUID } from "crypto"
 import { readFileSync } from "fs"
 import { join } from "path"
 import { performance } from "perf_hooks"
-import { runTurn, type LoopEvent, type Message, type Model } from "./loop"
-import type { ProviderEvent, StreamOptions } from "./stream"
 import { createLogger, type Log } from "./logger"
-import { elapsed, startAgentTrace } from "./trace"
+import { elapsed } from "./trace"
 import { AgentError, errorDetails } from "./errors"
-import { mockModel, tools } from "./agent"
-import { parseHistory } from "./history"
-import { describeTools, selectTools } from "./tools"
-import { loadCc06, type Cc06 } from "./cc06"
+import { tools } from "./agent"
+import { withWebSearch } from "./search"
+import { describeTools } from "./tools"
+import { loadCc06 } from "./cc06"
+import { SessionManager } from "./session"
+import { SessionStore } from "./persistence"
+import { resumeTurn } from "./resume"
+import { RunError, type RunController, type RunEvent } from "./run"
+import { prepareTurn, source, type OnlineModel, type Integrations } from "./turn"
 import { createDeepSeekModel } from "./deepseek"
 import { loadDeepSeekKey } from "./config"
+import { models, efforts, defaultModel, defaultEffort } from "./models"
 
-const port = Number(process.env.PORT || 4317)
+const port = Number(process.env.PORT || 4319)
 const root = join(__dirname, "..")
 // 只允许访问这些公开文件，项目根目录和密钥永远不作为静态资源提供。
 const files = new Map([
   ["/", ["web/index.html", "text/html"]],
   ["/style.css", ["web/style.css", "text/css"]],
   ["/app.js", ["web/app.js", "text/javascript"]],
+  ["/runs.js", ["web/runs.js", "text/javascript"]],
   ["/bee.svg", ["web/bee.svg", "image/svg+xml"]],
   ["/icons.js", ["node_modules/lucide/dist/umd/lucide.min.js", "text/javascript"]],
   ["/markdown.js", ["node_modules/markdown-it/dist/markdown-it.min.js", "text/javascript"]],
 ])
 
-type OnlineModel = (options: StreamOptions) => Model
-type Integrations = { cc06?: Cc06; unavailable?: boolean }
+const endpoints = new Set(["/api/chat", "/api/cc06/state", "/api/sessions", "/api/sessions/delete",
+  "/api/runs", "/api/runs/snapshot", "/api/runs/events", "/api/runs/cancel"])
+const ndjson = { "Content-Type": "application/x-ndjson; charset=utf-8", "X-Accel-Buffering": "no" }
 
-async function chat(req: IncomingMessage, res: ServerResponse, log: Log, onlineModel: OnlineModel, { cc06 }: Integrations) {
+function json(res: ServerResponse, value: unknown) {
+  res.setHeader("Content-Type", "application/json; charset=utf-8")
+  res.end(JSON.stringify(value))
+}
+
+// 只有前台发起请求的连接拥有随断开取消的语义。重连、观察者和后台请求均独立解绑。
+function streamRun(res: ServerResponse, run: RunController, after: number, initiating = false) {
+  const write = (event: RunEvent) => {
+    if (res.destroyed || res.writableEnded) return
+    if (!res.headersSent) res.writeHead(200, ndjson)
+    if (res.writableLength > 1_000_000) return void res.destroy()
+    res.write(JSON.stringify(event) + "\n")
+    if (event.type === "done" || event.type === "cancelled" || event.type === "error") res.end()
+  }
+  const unsubscribe = run.subscribe(after, write)
+  res.once("close", () => {
+    unsubscribe()
+    if (initiating && run.mode === "foreground" && !res.writableFinished) run.cancel()
+  })
+  if (!res.headersSent) {
+    res.writeHead(200, ndjson)
+    res.flushHeaders()
+  }
+  if (run.ended && !res.writableEnded) res.end()
+}
+
+async function post(req: IncomingMessage, res: ServerResponse, log: Log, onlineModel: OnlineModel,
+  integrations: Integrations, sessions: SessionManager) {
   let body = ""
   req.setEncoding("utf8")
   for await (const chunk of req) {
     body += chunk
     if (body.length > 512_000) throw new Error("消息过长，请尝试新建对话")
   }
-  const data = JSON.parse(body)
-  if (typeof data?.question !== "string" || !data.question.trim() || data.question.length > 16000) {
-    throw new Error("请输入 1 到 16000 个字符")
-  }
-  const mock = data.mock === true
-  const chatKey = typeof data.chatId === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(data.chatId)
-    ? (mock ? "mock:" : "live:") + data.chatId : ""
-  const registry = cc06?.bind(tools, chatKey, {
-    idNumber: typeof data.idNumber === "string" ? data.idNumber : undefined,
-    otp: typeof data.otp === "string" ? data.otp : undefined,
-  }) ?? tools
-  const prior = parseHistory(data.prior ?? [], registry)
-  // 旧客户端传 true 或不传 tools 时仍只开启本地工具，MCP 必须逐个点名。
-  const enabled = selectTools(Array.isArray(data.tools) ? registry : tools, data.tools)
-  if (!chatKey && [...enabled.keys()].some(name => !tools.has(name))) throw new Error("使用 CC06 需要有效的对话 ID")
   if (res.destroyed) return
-  const abort = new AbortController()
-  res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "X-Accel-Buffering": "no" })
-  const start = performance.now()
-  const trace = startAgentTrace(log, mock ? "mock" : "deepseek-flash", prior.length)
-  // 断开时先结束正在进行的步骤，再结算整条 HTTP 请求。
-  res.prependOnceListener("close", () => {
-    if (!res.writableFinished) {
-      abort.abort()
-      trace.end("cancelled")
+  const data = JSON.parse(body)
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("请求格式错误")
+  const path = req.url
+  if (path === "/api/sessions") {
+    if (typeof data.mock !== "boolean") throw new Error("请选择模型模式")
+    return json(res, sessions.create(data.mock))
+  }
+  if (path !== "/api/chat" && (path !== "/api/cc06/state" || data.sessionId !== undefined)) {
+    const session = sessions.get(data.sessionId, req.headers.authorization)
+    if (path === "/api/sessions/delete") {
+      sessions.remove(session)
+      return json(res, { deleted: true })
     }
+    if (path === "/api/cc06/state") {
+      if (!integrations.cc06) throw new Error("请检查客服服务")
+      return json(res, integrations.cc06.view(session.chatKey))
+    }
+    if (path === "/api/runs") {
+      if (data.prior !== undefined || data.chatId !== undefined || (data.mock !== undefined && data.mock !== session.mock)) {
+        throw new Error("受管会话由服务端维护历史和模型模式")
+      }
+      const { run, after } = session.start(data.messageId, data.mode, String(res.getHeader("X-Trace-Id")), log,
+        () => prepareTurn(data, session.chatKey, log, onlineModel, integrations, session),
+        { question: data.question, mode: data.mode, model: data.model, tools: data.tools,
+          thinking: data.thinking, reasoningEffort: data.reasoningEffort })
+      return streamRun(res, run, after, true)
+    }
+    const run = session.find(data.runId, data.messageId)
+    if (path === "/api/runs/events") return streamRun(res, run, data.after)
+    if (path === "/api/runs/cancel") run.cancel()
+    return json(res, run.snapshot())
+  }
+  // 兼容旧客户端。旧版 chatId 与受管会话的客服命名空间完全隔离。
+  const mock = data?.mock === true
+  const chatKey = typeof data?.chatId === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(data.chatId)
+    ? (mock ? "mock:" : "live:") + data.chatId : ""
+  const { cc06 } = integrations
+  if (path === "/api/cc06/state") {
+    if (!chatKey || !cc06) throw new Error("请检查客服服务和对话 ID")
+    res.setHeader("Content-Type", "application/json")
+    res.end(JSON.stringify(cc06.view(chatKey)))
+    return
+  }
+  const { work } = prepareTurn(data, chatKey, log, onlineModel, integrations)
+  const controller = new AbortController()
+  res.writeHead(200, ndjson)
+  res.prependOnceListener("close", () => {
+    if (!res.writableFinished) controller.abort()
   })
-  function emit(event: LoopEvent | ProviderEvent | { type: "done"; messages: Message[] }) {
-    if (abort.signal.aborted || res.writableEnded) return
-    if (event.type !== "done") trace.observe(event)
-    if (!res.destroyed) res.write(JSON.stringify({ ...event, offset: performance.now() - start }) + "\n")
+  const start = performance.now()
+  const send = (event: object) => {
+    if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify({ ...event, offset: performance.now() - start }) + "\n")
   }
-  const signal = abort.signal
-  try {
-    const model = mock ? mockModel : onlineModel({ emit, signal, thinking: data.thinking !== false })
-    const messages = await runTurn(data.question.trim(), model, enabled, 4, {
-      prior,
-      signal,
-      onEvent: emit,
-    })
-    emit({ type: "done", messages })
-    trace.end("ok")
-    res.end()
-  } catch (error) {
-    trace.end(signal.aborted ? "cancelled" : "error")
-    throw error
-  }
+  send(await work(controller.signal, send))
+  res.end()
 }
 
 // 每个请求的闭包持有自己的 ID。只记录已知路由，不记录完整 URL 和请求头。
@@ -93,7 +135,7 @@ function traceRequest(req: IncomingMessage, res: ServerResponse, write: Log) {
   const log: Log = (level, event, fields) => write(level, event, { ...fields, traceId })
   const start = performance.now()
   const path = req.url ?? ""
-  const route = files.has(path) || path === "/api/chat" || path === "/api/status" ? path : "unknown"
+  const route = files.has(path) || path === "/api/status" || endpoints.has(path) ? path : "unknown"
   const method = req.method === "GET" || req.method === "POST" ? req.method : "other"
   const level = files.has(path) ? "debug" : "info"
   let serverError = false
@@ -112,7 +154,7 @@ function traceRequest(req: IncomingMessage, res: ServerResponse, write: Log) {
   function fail(error: unknown, invalidInput: boolean) {
     serverError = !invalidInput
     if (invalidInput) {
-      log("warn", "request.error", { code: error instanceof SyntaxError ? "INVALID_JSON" : "INVALID_REQUEST" })
+      log("warn", "request.error", { code: error instanceof RunError ? error.code : error instanceof SyntaxError ? "INVALID_JSON" : "INVALID_REQUEST" })
     } else {
       log("error", "request.error", errorDetails(error))
     }
@@ -120,7 +162,7 @@ function traceRequest(req: IncomingMessage, res: ServerResponse, write: Log) {
   return { log, fail }
 }
 
-async function handleRequest(req: IncomingMessage, res: ServerResponse, write: Log, onlineModel: OnlineModel, integrations: Integrations) {
+async function handleRequest(req: IncomingMessage, res: ServerResponse, write: Log, onlineModel: OnlineModel, integrations: Integrations, sessions: SessionManager) {
   const { log, fail } = traceRequest(req, res, write)
   const host = req.headers.host
   const localPort = req.socket.localPort
@@ -146,32 +188,34 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, write: L
       res.end(readFileSync(join(root, file[0])))
     } else if (req.method === "GET" && path === "/api/status") {
       res.setHeader("Content-Type", "application/json")
-      const registry = integrations.cc06?.bind(tools) ?? tools
+      const catalog = withWebSearch(tools, integrations.search)
+      const registry = integrations.cc06?.bind(catalog) ?? catalog
       res.end(JSON.stringify({
-        online: Boolean(loadDeepSeekKey()),
-        tools: describeTools(registry).map(t => ({ ...t, source: tools.has(t.name) ? "native" : "cc06" })),
+        online: Boolean(loadDeepSeekKey()), persistent: sessions.persistent,
+        models, efforts, defaultModel, defaultEffort,
+        tools: describeTools(registry).map(t => ({ ...t, source: source(t.name) })),
         cc06Unavailable: integrations.unavailable,
       }))
     } else if (
       req.method === "POST" &&
-      path === "/api/chat" &&
+      endpoints.has(path) &&
       req.headers["content-type"] === "application/json" &&
       req.headers["x-beehive"] === "chat"
     ) {
-      await chat(req, res, log, onlineModel, integrations)
+      await post(req, res, log, onlineModel, integrations, sessions)
     } else res.writeHead(404).end()
   } catch (error) {
     if (res.destroyed) return
-    const invalidInput = req.url === "/api/chat" && !res.headersSent
+    const invalidInput = endpoints.has(req.url ?? "") && !res.headersSent
     fail(error, invalidInput)
-    if (!res.headersSent) res.writeHead(invalidInput ? 400 : 500, { "Content-Type": "application/x-ndjson; charset=utf-8" })
+    if (!res.headersSent) res.writeHead(error instanceof RunError ? error.status : invalidInput ? 400 : 500, { "Content-Type": "application/x-ndjson; charset=utf-8" })
     const message =
       error instanceof SyntaxError
         ? "消息解析失败"
         : error instanceof AgentError || (invalidInput && error instanceof Error)
           ? error.message
           : "请求失败，请通过日志 ID 排查"
-    res.end(JSON.stringify({ type: "error", message: message.replace(/sk-[\w-]{12,}/g, "[已隐藏]") }) + "\n")
+    res.end(JSON.stringify({ type: "error", code: error instanceof RunError ? error.code : undefined, message: message.replace(/sk-[\w-]{12,}/g, "[已隐藏]") }) + "\n")
   }
 }
 
@@ -179,8 +223,16 @@ export function createBeeHiveServer(
   log: Log,
   onlineModel: OnlineModel = options => createDeepSeekModel(loadDeepSeekKey(), undefined, options),
   integrations: Integrations = {},
+  database?: string,
 ) {
-  return createServer((req, res) => handleRequest(req, res, log, onlineModel, integrations))
+  const store = database ? new SessionStore(database) : undefined
+  const sessions = new SessionManager(Date.now, key => integrations.cc06?.forget(key), store)
+  const http = createServer((req, res) => handleRequest(req, res, log, onlineModel, integrations, sessions))
+  if (store) {
+    http.once("listening", () => sessions.restore(log, resumeTurn(onlineModel)))
+    http.once("close", () => store.close())
+  }
+  return http
 }
 
 const logger = createLogger({
@@ -188,7 +240,9 @@ const logger = createLogger({
   directory: process.env.LOG_FILE === "off" ? undefined : join(root, "logs"),
 })
 const integrations: Integrations = {}
-export const server = createBeeHiveServer(logger.log, undefined, integrations)
+const database = require.main === module && process.env.BEEHIVE_PERSISTENCE !== "off"
+  ? join(root, ".beehive", "sessions.sqlite") : undefined
+export const server = createBeeHiveServer(logger.log, undefined, integrations, database)
 
 async function start() {
   try {

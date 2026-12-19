@@ -253,8 +253,9 @@ textarea::placeholder {
   justify-content: flex-start;
   font-size: 13px;
   color: #62655f;
-  margin: 8px 0 12px;
 }
+#openSettings { margin-top: 8px; }
+#help { margin-bottom: 12px; }
 .local {
   border-top: 1px solid #e6e7e1;
   display: flex;
@@ -329,10 +330,22 @@ textarea::placeholder {
   stroke-width: 1.55;
 }
 #modeButton svg:last-child,
+#think svg:last-child,
 #toolButton svg:last-child {
   width: 14px;
   height: 14px;
   color: #888;
+}
+#modeVersion {
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: #686b63;
+  background: var(--tint);
 }
 .control {
   position: relative;
@@ -350,6 +363,47 @@ textarea::placeholder {
 #modeMenu {
   left: 0;
   top: calc(100% + 6px);
+  width: min(268px, calc(100vw - 65px));
+}
+#modeMenu, #effortMenu {
+  max-height: min(310px, 48dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#modeMenu .menuLabel, #effortMenu .menuLabel { margin: 5px 12px 6px; }
+#modeMenu button, #effortMenu button {
+  position: relative;
+  padding-right: 30px;
+  white-space: normal;
+  text-align: left;
+}
+#modeMenu button.selected::after, #effortMenu button.selected::after {
+  content: "";
+  position: absolute;
+  right: 15px;
+  top: calc(50% - 7px);
+  width: 5px;
+  height: 10px;
+  border: solid var(--amber);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+#effortMenu {
+  bottom: calc(100% + 10px);
+  left: 0;
+  width: min(218px, 80vw);
+}
+#effortMenu button {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  padding-block: 8px;
+}
+#effortMenu > small {
+  margin: 6px 10px 4px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
 }
 .popover button {
   align-items: flex-start;
@@ -432,7 +486,7 @@ textarea::placeholder {
   height: 35px;
 }
 #toggleTrace[aria-expanded="true"],
-#think[aria-pressed="true"] {
+#think.enabled {
   background: var(--gold);
   border-color: #ffe397;
   color: #8b5901;
@@ -561,10 +615,23 @@ textarea {
 }
 .toolbar {
   display: flex;
+  container-type: inline-size;
   gap: 8px;
   align-items: center;
   margin-top: 8px;
 }
+@container (max-width: 310px) {
+  #think svg:last-child, #toolButton svg:last-child { display: none; }
+}
+@container (max-width: 255px) {
+  #think svg:first-child, #toolButton svg:first-child { display: none; }
+}
+.runNote { display: flex; align-items: center; gap: 6px; color: #895700; font-size: 13px; margin: 6px 0; }
+.runNote svg.lucide { width: 15px; height: 15px; }
+.runNote button { text-decoration: underline; color: inherit; }
+.searchSources { margin: 4px 0 12px; font-size: 13px; }
+.searchSources summary { color: #686961; cursor: pointer; }
+.searchSources a { display: block; color: #895700; margin: 6px 0; overflow-wrap: anywhere; }
 #send {
   margin-left: auto;
   width: 38px;
@@ -1156,6 +1223,75 @@ dialog::backdrop,
   background: #27251e47;
   backdrop-filter: blur(2px);
 }
+#settings {
+  width: min(448px, 92vw);
+  padding: 0 clamp(18px, 5vw, 26px);
+}
+#settings header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 18px -5px 3px 0;
+}
+#settings h2 { font-size: 19px; }
+#settings label {
+  display: grid;
+  grid-template-columns: 34px 1fr 42px;
+  gap: 12px;
+  align-items: start;
+  padding: 19px 0;
+  cursor: pointer;
+}
+#settings label + label, #settingsStatus { border-top: 1px solid var(--line); }
+.settingIcon {
+  display: grid;
+  place-items: center;
+  height: 34px;
+  background: var(--gold);
+  border-radius: 10px;
+  color: var(--amber);
+}
+#settings label b { font-size: 15px; font-weight: 600; }
+#settings small {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  color: #666960;
+}
+#settings #webNotice { color: var(--amber); }
+#settingsStatus {
+  padding: 14px 0 17px;
+  color: #70736b;
+  font-size: 12px;
+}
+#settings input[role="switch"] {
+  appearance: none;
+  cursor: pointer;
+  width: 42px;
+  height: 24px;
+  margin: 1px 0;
+  padding: 3px;
+  border-radius: 15px;
+  background: #b6b9b2;
+  transition: background .16s;
+}
+#settings input:checked { background: #f5b820; }
+#settings input:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
+#settings input::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #402b0a38;
+  transition: transform .16s;
+}
+#settings input:checked::before { transform: translateX(18px); }
+@media (forced-colors: active) {
+  #settings input[role="switch"] { appearance: auto; }
+  #settings input::before { display: none; }
+}
 #dialogText h2 {
   font-size: 18px;
   margin-bottom: 14px;
@@ -1252,6 +1388,8 @@ dialog::backdrop,
   }
 }
 @media (max-width: 600px) {
+  #modeVersion { display: none; }
+  #modeMenu { left: -34px; width: min(268px, 90vw); }
   #messages,
   #bottom {
     width: calc(100% - 28px);
@@ -1337,6 +1475,9 @@ dialog::backdrop,
     font-size: 15px;
   }
 }
+@media (max-width: 355px) {
+  #modeButton svg:first-child, #toggleTrace svg.lucide { display: none; }
+}
 @media (max-height: 640px) {
   .empty .hero {
     display: none;
@@ -1358,6 +1499,8 @@ dialog::backdrop,
   }
 }
 @media (max-height: 425px) {
+  #sidebar { overflow-y: auto; }
+  #history { min-height: 44px; }
   .empty .intro,
   .empty .suggestions,
   footer {
@@ -1368,8 +1511,38 @@ dialog::backdrop,
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *, *::before {
     transition: none !important;
     animation: none !important;
   }
 }
+
+#toolMenu label.unavailable { opacity: .48; cursor: default; }
+#sopHint, .sopPanel {
+  padding: 10px 12px;
+  background: #fffaec;
+  border: 1px solid #f0e4bd;
+  border-radius: 12px;
+  font-size: 13px;
+  color: #765212;
+  line-height: 1.6;
+}
+.sopPanel { margin: 12px 0; max-width: 620px; }
+.sopPanel strong { margin-right: 6px; }
+.sopPanel button, #cc06Inputs button {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 10px;
+  border: 1px solid #eedba4;
+  border-radius: 8px;
+  margin-top: 8px;
+  font: inherit;
+  background: white;
+  text-align: left;
+}
+#cc06Inputs button { justify-content: center; font-size: 13px; background: #fff4d5; }
+.sopPanel button span { flex: 1; overflow-wrap: anywhere; }
+.sopPanel button:hover, #cc06Inputs button:hover { background: #ffedba; }
+.sopPanel button svg { width: 16px; flex: none; }

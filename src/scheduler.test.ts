@@ -165,7 +165,43 @@ async function cancellation() {
   await assert.rejects(runTurn("deadline", async () => new Promise(() => {}), tools, 4, { limits: { timeoutMs: 20 } }), { code: "TURN_TIMEOUT" })
 }
 
+async function deduplication() {
+  let starts = 0
+  const lookup = {
+    ...definition("lookup", async () => String(++starts), { ...read, deduplicate: true }),
+    inputSchema: { type: "object" as const, additionalProperties: false as const, properties: {
+      city: { type: "string" }, page: { type: "integer" },
+    } },
+  }
+  const registry = registerTools([lookup])
+  const events: LoopEvent[] = []
+  const req = (callId: string, page = 1): ToolCall => ({
+    name: "lookup", callId, args: callId === "b" ? { page, city: "NY" } : { city: "NY", page },
+  })
+  let step = 0
+  const result = await runTurn("dedupe", async (_, tools) => {
+    if (++step === 1) return toolReply([req("a"), req("b"), req("page2", 2)])
+    if (step === 2) return toolReply([req("repeat")])
+    assert.equal(tools.length, 0)
+    return answer
+  }, registry, 4, { onEvent: e => events.push(e) })
+  assert.equal(starts, 2)
+  assert.deepEqual(result.flatMap(m => m.type === "tool_result" ? [[m.callId, m.value]] : []),
+    [["a", "1"], ["b", "1"], ["page2", "2"], ["repeat", "1"]])
+  assert.equal(events.filter(e => e.type === "tool_reused").length, 2)
+  await runTurn("fresh", batch(req("new")), registry)
+  assert.equal(starts, 3)
+  await assert.rejects(runTurn("limit", batch(req("1"), req("2"), req("3")), registry, 4,
+    { limits: { maxBatch: 2 } }), { code: "TOOL_LIMIT" })
+  assert.equal(starts, 3)
+  const failure = registerTools([{ ...lookup, run: async () => { starts++; throw new Error("private") } }])
+  const both = await runTurn("duplicate errors", batch(req("1"), req("2")), failure)
+  assert.equal(starts, 4)
+  assert.deepEqual(both.flatMap(m => m.type === "tool_result" ? [m.error?.code] : []), ["TOOL_FAILED", "TOOL_FAILED"])
+}
+
 async function test() {
+  await deduplication()
   await ordering()
   await guards()
   await recovery()

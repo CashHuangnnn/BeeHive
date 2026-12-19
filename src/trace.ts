@@ -2,19 +2,60 @@ import { performance } from "perf_hooks"
 import type { LoopEvent } from "./loop"
 import type { ProviderEvent } from "./stream"
 import type { Log } from "./logger"
+import { loadSetting } from "./config"
+import type { profiles } from "./budget"
+import { defaultModel, models, type Effort, type ModelId } from "./models"
 
 export function elapsed(start: number) {
   return Math.round((performance.now() - start) * 100) / 100
 }
 
+// 单价为每百万 tokens 的人民币价格，实际价格由部署方提供。计费字段不完整时不展示金额。
+export function loadPrices(read: (key: string) => string | undefined = loadSetting, model: ModelId = defaultModel) {
+  const prefix = model === "deepseek-v4-pro" ? "DEEPSEEK_PRO_" : "DEEPSEEK_"
+  const rates = ["INPUT", "CACHED", "OUTPUT"].map(key => {
+    const value = read(prefix + key + "_CNY_PER_M")
+    return value && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN
+  })
+  if (rates.every(Number.isFinite)) return { input: rates[0], cached: rates[1], output: rates[2] }
+}
+
+type TraceOptions = {
+  reasoningEffort?: Effort
+  profile?: keyof typeof profiles
+  prices?: ReturnType<typeof loadPrices>
+  webStats?: () => Record<string, number>
+}
+
 // 调用 ID 只在内存中配对。日志使用本轮递增的序号，避免原始参数、结果和供应商 ID 落盘。
-export function startAgentTrace(log: Log, model: "mock" | "deepseek-flash", priorMessages: number) {
+export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages: number, options: TraceOptions = {}) {
   const start = performance.now()
-  let steps = 0, toolCalls = 0, toolErrors = 0, retries = 0, sequence = 0
+  let steps = 0, toolCalls = 0, toolErrors = 0, retries = 0, reused = 0, sequence = 0
   let modelStart: number | undefined
   const active = new Map<string, { step: number; name: string; seq: number; start: number }>()
   let ended = false
-  log("info", "agent.start", { model, priorMessages })
+  const { profile, prices } = options
+  const usage = new Map<number, { input: number; output: number; cached?: number }>()
+  let degraded = false, rejected = 0, corrections = 0, regenerations = 0
+  const selection = { model, modelVersion: model === "mock" ? undefined : models[model].version,
+    reasoningEffort: options.reasoningEffort }
+  log("info", "agent.start", { ...selection, priorMessages, profile })
+
+  function summary() {
+    let inputTokens = 0, outputTokens = 0, cachedTokens = 0
+    let cachedKnown = true
+    for (const { input, output, cached } of usage.values()) {
+      inputTokens += input
+      outputTokens += output
+      if (cached === undefined) cachedKnown = false
+      else cachedTokens += cached
+    }
+    const usageComplete = steps > 0 && usage.size === steps
+    const costCny = prices && usageComplete && cachedKnown ?
+      ((inputTokens - cachedTokens) * prices.input + cachedTokens * prices.cached + outputTokens * prices.output) / 1_000_000 : undefined
+    return { ...selection, profile, rejected, corrections, regenerations, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, usageComplete,
+      cachedTokens: cachedKnown && usage.size ? cachedTokens : undefined, costCny, ...options.webStats?.() }
+  }
 
   function observe(event: LoopEvent | ProviderEvent) {
     if (ended) return
@@ -24,20 +65,41 @@ export function startAgentTrace(log: Log, model: "mock" | "deepseek-flash", prio
       case "usage": {
         const { input, output, reasoning } = event
         if ([input, output, reasoning].every(n => Number.isSafeInteger(n) && n >= 0)) {
-          log("info", "model.usage", { step: steps, input, output, reasoningTokens: reasoning })
+          const cached = event.cached !== undefined && Number.isSafeInteger(event.cached) &&
+            event.cached >= 0 && event.cached <= input ? event.cached : undefined
+          usage.set(steps, { input, output, cached })
+          log("info", "model.usage", { step: steps, input, output, cached, reasoningTokens: reasoning })
         }
         return
       }
       case "model_start":
         steps = event.step
+        if (event.phase === "correct") corrections++
+        if (event.phase === "repair") regenerations++
         modelStart = performance.now()
-        log("info", "model.start", { step: steps, messages: event.messages, tools: event.tools.length })
+        log("info", "model.start", { step: steps, phase: event.phase, messages: event.messages, tools: event.tools.length,
+          model, reasoningEffort: event.plainTextRepair ? "none" : options.reasoningEffort })
+        return
+      case "turn_degraded":
+        degraded = true
         return
       case "model_end":
         modelStart = undefined
-        log("info", "model.end", {
-          step: event.step, outcome: "ok", action: event.action, count: event.count, ms: Math.round(event.ms * 100) / 100,
+        if (event.action === "rejected") rejected++
+        log(event.code ? "warn" : "info", "model.end", {
+          step: event.step, outcome: event.code ? "rejected" : "ok", code: event.code, action: event.action, count: event.count, ms: Math.round(event.ms * 100) / 100,
+          phase: event.phase, reason: event.reason, nextAction: event.nextAction, finishReason: event.finishReason,
+          textLength: event.textLength, hasToolCalls: event.hasToolCalls, requestedCalls: event.requestedCalls,
+          requestedSearches: event.requestedSearches, requestedFetches: event.requestedFetches,
+          sources: event.sources, pagesRead: event.pagesRead, remainingSources: event.remainingSources,
+          remainingFetches: event.remainingFetches, batchCapacity: event.batchCapacity, remainingCalls: event.remainingCalls,
+          remainingSteps: event.remainingSteps, remainingMs: event.remainingMs,
+          corrections: event.corrections, regenerations: event.regenerations,
         })
+        return
+      case "tool_reused":
+        reused++
+        log("info", "tool.reused", { step: event.step, name: event.name, seq: ++sequence })
         return
       case "tool_start": {
         toolCalls++
@@ -69,16 +131,17 @@ export function startAgentTrace(log: Log, model: "mock" | "deepseek-flash", prio
     }
   }
 
-  function end(outcome: "ok" | "error" | "cancelled") {
+  function end(outcome: "ok" | "error" | "cancelled" | "degraded") {
     if (ended) return
     ended = true
-    const level = outcome === "ok" ? "info" : outcome === "cancelled" ? "warn" : "error"
+    if (outcome === "ok" && degraded) outcome = "degraded"
+    const level = outcome === "ok" ? "info" : outcome === "error" ? "error" : "warn"
     if (modelStart !== undefined) log(level, "model.end", { step: steps, outcome, ms: elapsed(modelStart) })
     for (const { step, name, seq, start } of active.values()) {
       if (outcome === "error") toolErrors++
       log(level, "tool.end", { step, name, seq, outcome, ms: elapsed(start) })
     }
-    log(level, "agent.end", { model, steps, toolCalls, toolErrors, retries, outcome, ms: elapsed(start) })
+    log(level, "agent.end", { steps, toolCalls, toolErrors, retries, reused, outcome, ms: elapsed(start), ...summary() })
   }
-  return { observe, end }
+  return { observe, end, summary, get degraded() { return degraded } }
 }
