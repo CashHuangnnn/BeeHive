@@ -26,16 +26,30 @@ npm run deepseek -- --model deepseek-v4-pro --effort high "比较两地的时间
 
 ## 模型与思考强度
 
-工作台左上角选择模型，输入框内的「思考」菜单可选关闭、低、高、最高。网页默认使用 Flash 和低强度。当前标签页会记住选择，刷新后继续生效。CLI 默认关闭思考，用 `--effort` 指定强度。
+打开「设置 → 模型服务」，展开服务商，选择和密钥匹配的站点并粘贴 API Key。保存立即生效，不需要重启。聊天左上角的模型菜单按服务商分组，未配置的服务商可直接跳转设置。模型和思考强度保存在当前标签页。
 
-| 工作台 | 请求模型名 | 本地版本标签 |
+「已配置」只表明本机能读取凭证。可以在设置中选择具体模型并点击「测试连接」。测试会额外发出一次上限 512 tokens 的短请求，可能产生费用，不发送会话、工具或记忆。账户权限、地区和余额可能限制可用模型。
+
+| 服务商 | 预置模型 ID | 支持的思考强度 |
 | --- | --- | --- |
-| DeepSeek Flash | `deepseek-flash` | DeepSeek-V4.1-Flash-1214 |
-| DeepSeek Pro | `deepseek-v4-pro` | DeepSeek-V4-Pro-0813 |
+| [DeepSeek](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/) | `deepseek-flash`、`deepseek-v4-pro` | none、low、high、max |
+| OpenAI [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini)、[5.4](https://developers.openai.com/api/docs/models/gpt-5.4)、[5.5](https://developers.openai.com/api/docs/models/gpt-5.5) | `gpt-5.4-mini`、`gpt-5.4`、`gpt-5.5` | none、low、medium、high、xhigh |
+| OpenAI [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | `gpt-6.3-astra` | low、medium、high、xhigh、max |
+| [Kimi](https://platform.kimi.com/docs/api/chat) | `kimi-k3`、`kimi-k3.1-pro`、`kimi-k3.1-pro-highspeed` | low、high、max |
+| [MiniMax](https://platform.minimax.cn/docs/api-reference/text-openai-api) | `MiniMax-M3.1-Flash`、`MiniMax-M4`、`MiniMax-M4-Highspeed` | low、medium、high、xhigh、max |
 
-版本标签仅用于界面展示。服务端在 [models.ts](../src/models.ts) 维护映射，通过 `GET /api/status` 提供，发送请求时使用模型名。Flash 与 Pro 沿用同一在线对话，模拟模型单独保存上下文。每次执行固定发送时的配置，历史消息与后台快照保留原选择。
+服务端从 [models.ts](../src/models.ts) 读取允许的模型、站点和强度。`GET /api/status` 返回配置状态和目录。网站保存的密钥和站点按服务商成对写入 `.beehive/keys/` 下的明文文件，目录权限 0700，文件权限 0600，已被 Git 忽略。服务端不回传密钥。优先使用页面配置，其次使用环境变量和 `.env.local`。删除本地配置会恢复同一服务商的环境配置。关闭会话持久化不会删除或停用密钥配置。请只在个人设备上运行，勿在多人共享环境直接开放此接口。
 
-`POST /api/runs` 和 `POST /api/chat` 的在线请求可传 `model` 和 `reasoningEffort`。强度可选 `none`、`low`、`high`、`max`，详见 [DeepSeek 思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)。旧客户端仍可用 `thinking: false` 关闭思考。若同时指定两个字段，值必须一致。较高强度会占用更多输出预算，原有步数和时间上限继续生效。联网纯文本补答会暂时关闭思考。
+网页首次进入优先选择已配置的 DeepSeek Flash，没有在线配置则使用模拟模型。`POST /api/runs` 和 `POST /api/chat` 接受 `model` 与 `reasoningEffort`。默认强度为 `low`，CLI 默认使用模型支持的最低档。兼容字段 `thinking: false` 只适用于支持 `none` 的模型。纯文本补答和摘要使用最低可用强度。其他服务商不会使用 DeepSeek 单价估算费用。
+
+同一在线会话允许切换服务商。下一次提问会把本轮问题、选中的历史、工具信息及召回的记忆发送到所选站点。隔离上下文时请新建会话，在工具菜单关闭三个历史查询工具，并暂停个人记忆。模拟模型拥有独立历史。当前执行使用固定的服务商和密钥，重启恢复按原模型重新读取配置，不会自动改用另一家服务商。
+
+[Chat Completions 适配器](../src/chat-completions.ts) 统一处理流式输出和工具协议。Kimi 和 MiniMax 在同一轮工具调用中保留上游返回的推理字段。为兼容历史去推理和故障恢复，早期已完成轮次作为引用资料附到新请求，恢复时只提供已取得的材料，不伪造推理或重新发起工具调用。
+
+```sh
+npm start -- --model gpt-5.4-mini --effort low "纽约现在几点？"
+npm start -- --model kimi-k3 --effort high "解释一下 Agent Loop"
+```
 
 ## 运行架构
 
@@ -47,7 +61,7 @@ flowchart TD
     Sessions <--> Loop["Agent Loop"]
     API <-->|"兼容 /api/chat"| Loop
     CLI["CLI"] <--> Loop
-    Loop <--> Model["DeepSeek Flash / Pro<br/>或本地规则模型"]
+    Loop <--> Model["在线模型适配器<br/>或本地规则模型"]
     Loop <-->|"工具请求与结果"| Scheduler["调度与失败恢复"]
     Scheduler <--> Executor["工具执行器"]
     Executor <--> Native["本地工具"]
@@ -60,7 +74,7 @@ flowchart TD
 
 - **执行预算**　HTTP 工作台按已授权工具选择常规、联网或 CC06 预算。最后一步只生成回答。允许复用的相同读请求仍占工具额度，每轮最多额外重试 2 次。详见[预算与回答恢复](07-web-research.md)。
 - **失败恢复**　可修正的参数错误与其他成功结果一起回传。需要补充信息或无法确认结果时，后续步骤关闭工具。CC06 查询串行执行，仅明确支持重试的读操作可自动重试。状态变更必须单独请求，每轮最多一次，禁止自动重试。详见[调度策略与失败分类](05-tool-execution.md)。
-- **上下文**　工作台只提交本轮输入，服务端按对话和模型模式保留最近最多 12 轮已完成的记录，按完整轮次裁剪，最多 120 条历史消息，历史与问题的序列化长度合计最多约 40 万字符。失败或中止的轮次不进入后续上下文。
+- **上下文**　普通在线会话的工作历史最多保留 128 轮、512 条消息、约 120 万字符。模拟及客服会话最多保留 12 轮、120 条消息、约 40 万字符。每次模型请求按预算生成输入副本，失败或中止的轮次不写回历史。工作台 `/compact` 管理当前对话摘要，`/memory` 管理个人记忆。详见[上下文与记忆](10-context-memory.md)。
 - **运行方式**　网页默认开启「后台运行」，切换对话或刷新页面后任务会继续。可在侧栏「设置」关闭，之后的前台回复随发起连接断开而取消。点击停止会取消指定任务。已完成的外部操作不会自动回滚。
 
 ## 配置
@@ -75,10 +89,14 @@ chmod 600 .env.local
 | 变量 | 来源 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `DEEPSEEK_API_KEY` | 环境变量或 `.env.local` | 未配置 | 启用 DeepSeek Flash 和 Pro，按实际 API 调用计费 |
+| `OPENAI_API_KEY` | 环境变量或 `.env.local` | 未配置 | OpenAI 平台密钥 |
+| `MOONSHOT_API_KEY`、`KIMI_REGION` | 环境变量或 `.env.local` | 未配置，cn | 也接受 `KIMI_API_KEY`。cn 使用 api.moonshot.cn，global 使用 api.moonshot.ai |
+| `MINIMAX_API_KEY`、`MINIMAX_REGION` | 环境变量或 `.env.local` | 未配置，cn | cn 使用 api.minimax.cn，global 使用 api.minimax.io |
 | `DEEPSEEK_INPUT_CNY_PER_M`、`DEEPSEEK_CACHED_CNY_PER_M`、`DEEPSEEK_OUTPUT_CNY_PER_M` | 环境变量或 `.env.local` | 未配置 | Flash 每百万 tokens 的缓存未命中、缓存命中与输出单价（元）。缺少价格或用量时省略费用估算 |
 | `DEEPSEEK_PRO_INPUT_CNY_PER_M`、`DEEPSEEK_PRO_CACHED_CNY_PER_M`、`DEEPSEEK_PRO_OUTPUT_CNY_PER_M` | 环境变量或 `.env.local` | 未配置 | Pro 独立单价（元），缺少配置时省略估算 |
 | `CC06_MCP_CONFIG` | 环境变量或 `.env.local` | 未配置 | 指向包含 `mcpServers.cc06` 的本地 JSON 文件 |
 | `BEEHIVE_PERSISTENCE` | 启动环境变量 | 开启 | 设为 `off` 时只使用内存，不读取或删除已有数据库 |
+| `BEEHIVE_CONTEXT_TOKENS` | 环境变量或 `.env.local` | DeepSeek 524288，其他 32768 | 全局工作窗口覆盖，含输出预留。最小 16384，DeepSeek 普通和联网对话最大 524288，其他模型、模拟及 CC06 最大 262144。无效值按 32768 处理 |
 | `PORT` | 启动环境变量 | `4319` | Web 服务监听端口，端口占用时不会自动换号 |
 | `LOG_LEVEL` | 启动环境变量 | `info` | 支持 `debug`、`info`、`warn`、`error` |
 | `LOG_FILE` | 启动环境变量 | 写入文件 | 设为 `off` 时仅输出到终端 |
@@ -87,7 +105,9 @@ chmod 600 .env.local
 
 ### 联网搜索
 
-网页默认开启「联网搜索」。在侧栏「设置」中可以分别调整联网搜索和后台运行，偏好自动保存在当前浏览器，从下一条消息起生效。DeepSeek 按问题需要检索，点击「查看搜索来源」可核对原始链接。模拟模型可用「搜索」或「调研」开头，例如「搜索 TypeScript 泛型官方文档」，这会实际访问 Exa 并列出来源和摘要。
+`GET /api/status` 中的 `transport` 展示 SSE 限额和下游订阅队列上限。生成额度仍沿用当前普通和联网档，扩容计划见[生产化方案](production-agent-budgets.md)。
+
+网页默认开启「联网搜索」。在侧栏「设置」中可以分别调整联网搜索和后台运行，偏好自动保存在当前浏览器，从下一条消息起生效。在线模型按问题需要检索，点击「查看搜索来源」可核对原始链接。模拟模型可用「搜索」或「调研」开头，例如「搜索 TypeScript 泛型官方文档」，这会实际访问 Exa 并列出来源和摘要。
 
 后端通过 [Exa 托管 MCP](https://exa.ai/docs/get-started/exa-mcp) 搜索公开网页。检索词最长 240 个字符，每次默认请求 5 条，最多 10 条。独立查询最多 3 路并发，整轮按 URL 去重后保留 10 条来源，每条摘要上限 800 个字符。模型可以通过 Exa 按需读取本轮来源的正文，最多 3 页，每页上限 12,000 个字符。每个请求限时 30 秒。免密钥服务可能限流。
 
@@ -99,7 +119,7 @@ chmod 600 .env.local
 
 网页开关同时授权检索和按需读正文。HTTP 客户端用 `tools: ["web_search"]` 只取摘要，或用 `tools: ["web_search", "web_fetch"]` 允许向 Exa 提交本轮来源 URL 读取正文。请使用公开检索词，避免在聊天中填写隐私信息。已有 CC06 业务状态或上下文时请新建对话，客服工具和联网检索不能在同一轮启用。
 
-合法只读请求超出检索额度时，整批不执行。剩余时间和步数允许时，模型可调整一次检索请求。回答为空或混入工具标记时，另有一次关闭工具的补答机会。两者共享整轮预算。执行轨迹展示拒绝原因和下一步动作，详见[回答恢复流程](07-web-research.md#回答失败后的控制流)。
+合法只读请求超出检索额度时，整批不执行。剩余时间和步数允许时，模型可调整一次检索请求。回答为空或混入工具标记时，另有一次关闭工具的补答机会。输入超窗重试、模型连接重试、纠错和补答共享最多两次额外模型请求。执行轨迹展示拒绝原因和下一步动作，详见[回答恢复流程](07-web-research.md#回答失败后的控制流)。
 
 ### BumbleBee CC06
 
@@ -156,10 +176,10 @@ model_start → model_end → tool_start → tool_end → model_start → model_
 | 字段 | 说明 |
 | --- | --- |
 | `question` | 必填，非空字符串，最长 16,000 个字符 |
-| `mock` | 设为 `true` 使用本地规则模型。省略时请求 DeepSeek |
-| `model` | 在线模型名，默认 `deepseek-flash`，可切换为 `deepseek-v4-pro` |
-| `reasoningEffort` | 在线模型的思考强度，支持 `none`、`low`、`high` 和 `max` |
-| `thinking` | 在线模式默认开启，设为 `false` 关闭深度思考 |
+| `mock` | 设为 `true` 使用本地规则模型。省略时请求所选在线模型 |
+| `model` | 在线模型名，默认 `deepseek-flash`，可选值见 `GET /api/status` 的 `models` |
+| `reasoningEffort` | 在线模型的思考强度，可用值取自对应模型的 `efforts` |
+| `thinking` | 在线模式默认开启，支持 `none` 的模型可设为 `false` 关闭深度思考 |
 | `tools` | 本轮允许使用的工具名称数组。省略时仅启用本地工具，传 `[]` 禁用全部工具 |
 | `prior` | 此前成功轮次的消息数组，按顺序追加每轮的 `done.messages`，最多 120 条消息 |
 | `chatId` | 使用 CC06 时必填。每个新对话生成一个小写 UUID，后续请求复用 |
@@ -194,9 +214,11 @@ grep -hF -- '<请求 ID>' logs/beehive.jsonl*
 ## 部署与数据边界
 
 - **访问范围**　Web 服务仅监听 `127.0.0.1`，适用于本机单用户环境。当前没有多用户鉴权与租户隔离，请勿直接暴露到公网。
-- **会话存储**　浏览器在当前标签页的 `sessionStorage` 保存显示记录与会话凭证。Web 服务默认用 [SQLite](../src/persistence.ts) 保存普通受管会话的历史、运行事件和检查点，文件位于 `.beehive/sessions.sqlite`。数据库可能包含问题、回答及工具结果，请限制目录访问。最多保留 64 个受管会话。普通持久化会话闲置 7 天后过期，内存会话闲置 30 分钟后过期。
+- **会话存储**　浏览器在当前标签页的 `sessionStorage` 保存显示记录与会话凭证。Web 服务默认用 [SQLite](../src/persistence.ts) 保存普通受管会话的工作历史、事件归档、全文索引、运行事件和检查点，文件位于 `.beehive/sessions.sqlite`。数据库可能包含问题、回答及工具结果，请限制目录访问。最多保留 64 个受管会话。普通持久化会话闲置 7 天后过期，内存会话闲置 30 分钟后过期。
 - **客服数据**　受管会话启用 CC06 后，服务端删除该会话的持久化记录，此后只在内存中保留。服务重启后需重新识别与核验客户。
-- **数据传输**　在线模式会将问题、历史上下文、所选工具声明和工具结果发送至 DeepSeek。API 密钥与 MCP Token 由后端读取。
+- **历史查询**　会话库 v3 使用 SQLite FTS5 trigram，首次启动会回填仍可用的原文。归档不随工作历史或执行快照裁剪，随会话清理。建议监控数据库体积。工具默认开启，普通在线会话可按请求检索本标签页授权的历史，仅限本机单用户使用。反向代理和调试日志必须隐藏 `Authorization`、`X-BeeHive-Memory` 和 `X-BeeHive-History`。
+- **个人记忆**　用户主动保存的条目独立于会话过期策略，以明文保存在本机 SQLite，直到主动删除。访问凭证保存在同源浏览器的 `localStorage`。清理浏览器数据前请先清空不需要的条目，丢失凭证后无法通过界面管理此前的记忆。在线回答会向模型提交匹配的条目和会话摘要。
+- **数据传输**　在线模式会将问题、历史上下文、所选工具声明和工具结果发送至所选模型服务商。API 密钥与 MCP Token 由后端读取。
 - **日志与导出**　后端运行日志不记录聊天正文、原始请求头或工具输入输出。网页导出的轨迹和 CLI 输出包含实际内容，分享前请检查敏感信息。
 
 ### 服务重启后的处理
@@ -221,4 +243,4 @@ grep -hF -- '<请求 ID>' logs/beehive.jsonl*
 | `npm run test:http` | HTTP 接口、并发、中断、MCP 握手、分页、超时与跨进程恢复 | 本机临时端口，使用替身服务 |
 | `npm run mcp:smoke` | 客户识别、未核验查询拦截和跨对话隔离 | 本机 CC06 服务及相邻 BumbleBee 仓库的合成样例，会创建模拟业务会话 |
 
-**技术文档**　[执行循环](01-agent-loop.md) · [日志与追踪](02-logging.md) · [工具系统](03-tool-system.md) · [CC06 会话管理](04-cc06.md) · [多工具调度与失败恢复](05-tool-execution.md) · [SOP06 流程与权限](06-sop06.md) · [联网检索与回答恢复](07-web-research.md) · [会话与运行控制](08-session-runs.md) · [持久化执行与故障恢复](09-durable-execution.md)
+**技术文档**　[执行循环](01-agent-loop.md) · [日志与追踪](02-logging.md) · [工具系统](03-tool-system.md) · [CC06 会话管理](04-cc06.md) · [多工具调度与失败恢复](05-tool-execution.md) · [SOP06 流程与权限](06-sop06.md) · [联网检索与回答恢复](07-web-research.md) · [会话与运行控制](08-session-runs.md) · [持久化执行与故障恢复](09-durable-execution.md) · [上下文与个人记忆](10-context-memory.md)
