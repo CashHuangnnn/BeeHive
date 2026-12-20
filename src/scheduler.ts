@@ -25,6 +25,12 @@ function sameRequest(a: ToolCall, b: ToolCall) {
   return a.name === b.name && a.invalidArgs === b.invalidArgs && isDeepStrictEqual(a.args ?? {}, b.args ?? {})
 }
 
+// 自动提炼的首步预估和实际调度共用可见性规则。未取得来源前不计入 web_fetch。
+export function availableTools(tools: ToolRegistry, readOnly = false): ToolRegistry {
+  return new Map([...tools].filter(([, tool]) =>
+    (!readOnly || tool.policy?.kind === "read") && tool.available?.() !== false))
+}
+
 // 每个 runTurn 独占一个调度器。工具声明、并发和重试额度都由宿主控制。
 export class TurnScheduler {
   private calls = 0
@@ -54,8 +60,7 @@ export class TurnScheduler {
     if (this.answerOnly || this.calls >= this.limits.maxCalls) return new Map()
     // 一旦进入纠错阶段，模型只能补查已授权的只读工具。每轮最多一次有副作用的操作。
     const readOnly = this.failed.length > 0 || this.actionTaken
-    return new Map([...this.tools].filter(([, tool]) =>
-      (!readOnly || tool.policy?.kind === "read") && tool.available?.() !== false))
+    return availableTools(this.tools, readOnly)
   }
 
   async run(calls: readonly ToolCall[], step: number, enabled: ToolRegistry) {

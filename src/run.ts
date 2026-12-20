@@ -1,3 +1,4 @@
+import { withoutReasoning } from "./context"
 import { randomUUID } from "crypto"
 import { performance } from "perf_hooks"
 import type { Cc06 } from "./cc06"
@@ -23,7 +24,7 @@ export type Checkpoint = BatchCheckpoint & {
 }
 export type Work = (signal: AbortSignal, emit: (event: Progress) => void, save?: (point: Checkpoint) => void) => Promise<Answer>
 type Terminal = Answer | { type: "error"; message: string; code?: string } | { type: "cancelled"; message: string }
-type Payload = Progress | Terminal | { type: "run_start" } | { type: "run_recovered"; step: number }
+type Payload = Progress | Terminal | { type: "checkpoint_skipped"; bytes: number } | { type: "run_start" } | { type: "run_recovered"; step: number }
 export type RunEvent = Payload & { runId: string; seq: number; offset: number }
 type Subscriber = (event: RunEvent) => void
 
@@ -41,7 +42,7 @@ type RunContext = {
   traceId: string
   cursor: number
   persist?: (event: RunEvent, status: RunStatus) => void
-  save?: (id: string, point: Checkpoint) => void
+  save?: (id: string, point: Checkpoint) => number | void
   finished: (run: RunController, event: Terminal, cause?: unknown) => void
 }
 
@@ -49,6 +50,11 @@ export type SavedRun = {
   id: string; messageId: string; traceId: string; mode: RunMode; status: RunStatus
   cursor: number; seq: number; startedAt: number; events: RunEvent[]
 }
+
+export const snapshotLimits = { bytes: 4_000_000, events: 16_384 }
+const size = (data: unknown) => Buffer.byteLength(JSON.stringify(data))
+const overhead = 1024 // 快照外层元数据
+const terminalReserve = 2048 // 允许在拒绝超大输出后仍然写入一个确定终态
 
 // 单次执行持有取消信号与事件缓冲。HTTP 连接只是订阅者，生命周期由发起端显式选择。
 export class RunController {
@@ -60,7 +66,8 @@ export class RunController {
   private sequence: number
   private readonly recent: RunEvent[] = []
   private readonly timeline: RunEvent[] = []
-  private bytes = 0
+  private bytes = 2
+  private sparse = false
 
   constructor(private readonly context: RunContext, saved?: SavedRun) {
     this.id = saved?.id ?? randomUUID()
@@ -68,7 +75,8 @@ export class RunController {
     if (saved) {
       this.state = saved.status
       this.timeline.push(...saved.events)
-      this.bytes = Buffer.byteLength(JSON.stringify(saved.events))
+      this.bytes = size(saved.events)
+      if (this.bytes + overhead > snapshotLimits.bytes || this.timeline.length > snapshotLimits.events) this.shrink()
       this.started -= Math.max(0, Date.now() - saved.startedAt)
       // 数据库不写流式分片，旧订阅者必须先读快照，不能跨越序号缺口。
     }
@@ -113,18 +121,15 @@ export class RunController {
     try {
       const answer = await work(this.abort.signal, event => {
         if (this.ended) return
-        // 即使上游不断切换分片类型，快照也要有界。
-        if (this.timeline.length >= 16_384 || this.bytes >= 4_000_000) {
-          this.finish({ type: "error", message: "本次输出超过运行快照容量" })
-          return
-        }
         this.publish(event)
       }, this.context.save && (point => {
-        if (!this.ended) this.context.save!(this.id, point)
+        if (this.ended) return
+        const skipped = this.context.save!(this.id, point)
+        if (skipped) this.publish({ type: "checkpoint_skipped", bytes: skipped })
       }))
-      this.finish(answer)
+      this.finish({ ...answer, messages: answer.messages.map(withoutReasoning) })
     } catch (err) {
-      this.finish({ type: "error", message: publicError(err) }, err)
+      this.finish({ type: "error", code: err instanceof AgentError ? err.code : undefined, message: publicError(err) }, err)
     }
   }
 
@@ -134,6 +139,9 @@ export class RunController {
 
   private finish(event: Terminal, cause?: unknown) {
     if (this.ended) return
+    if (event.type === "done" && !this.fits(this.envelope(event), true)) {
+      event = { type: "error", code: "SNAPSHOT_LIMIT", message: "完整回答超过快照容量，未提交本轮" }
+    }
     const status = event.type === "done" ? (event.outcome === "ok" ? "completed" : "degraded") :
       event.type === "cancelled" ? "cancelled" : "failed"
     // 先原子提交，才能让观察者看到成功。提交失败时保留原历史，明确报告未确认。
@@ -157,8 +165,51 @@ export class RunController {
     return { ...payload, seq: this.sequence + 1, runId: this.id, offset: performance.now() - this.started }
   }
 
+  // 只缩减用于重连的副本。工具原文在终态 messages 中，模型工作历史和已发出的序号不变。
+  private shrink() {
+    this.sparse = true
+    const keep: RunEvent[] = []
+    for (const e of this.timeline) {
+      if (e.type === "delta") continue
+      if ((e.type === "tool_end" || e.type === "tool_reused") && e.value.length > 512) {
+        keep.push({ ...e, value: "【快照已省略工具预览】" })
+      } else keep.push(e)
+    }
+    this.timeline.length = 0
+    this.timeline.push(...keep)
+    this.bytes = size(keep)
+  }
+
+  private increase(event: RunEvent) {
+    const last = this.timeline[this.timeline.length - 1]
+    if (event.type === "delta" && last?.type === "delta" && last.field === event.field && last.attemptId === event.attemptId) {
+      // 只计算新增字符和变化的外层字段，不能对每个 token 重新序列化整篇回答。
+      return { merged: true, bytes: size(event) - size({ ...last, value: "" }) }
+    }
+    return { merged: false, bytes: size(event) + Number(this.timeline.length > 0) }
+  }
+
+  private preview(event: RunEvent): RunEvent {
+    return this.sparse && event.type === "delta" ? { ...event, value: "" } : event
+  }
+
+  private fits(event: RunEvent, terminal: boolean) {
+    const enough = () => {
+      const extra = this.increase(this.preview(event))
+      return this.bytes + extra.bytes + overhead + (terminal ? 0 : terminalReserve) <= snapshotLimits.bytes &&
+        this.timeline.length + Number(!extra.merged) + Number(!terminal) <= snapshotLimits.events
+    }
+    if (enough()) return true
+    this.shrink()
+    return enough()
+  }
+
   private publish(payload: Payload) {
     const event = this.envelope(payload)
+    if (!this.fits(event, false)) {
+      this.interrupt("SNAPSHOT_LIMIT", "本次输出超过运行快照容量，未提交本轮")
+      return
+    }
     this.context.persist?.(event, this.state)
     this.append(event)
   }
@@ -167,16 +218,13 @@ export class RunController {
     this.sequence = event.seq
     this.recent.push(event)
     if (this.recent.length > 256) this.recent.shift()
-    // 增量流保留精确序号，快照合并相邻文本分片，并以最后一个分片的序号为水位。
+    const preview = this.preview(event)
+    const growth = this.increase(preview)
+    this.bytes += growth.bytes
     const last = this.timeline[this.timeline.length - 1]
-    if (event.type === "delta" && last?.type === "delta" && last.field === event.field) {
-      // 合并后不会保留每个分片的外层字段，避免细粒度流比等长整段文本更早用完预算。
-      this.bytes += Buffer.byteLength(JSON.stringify(event.value)) - 2
-      this.timeline[this.timeline.length - 1] = { ...event, value: last.value + event.value }
-    } else {
-      this.bytes += Buffer.byteLength(JSON.stringify(event))
-      this.timeline.push(event)
-    }
+    if (growth.merged && preview.type === "delta" && last.type === "delta") {
+      this.timeline[this.timeline.length - 1] = { ...preview, value: last.value + preview.value }
+    } else this.timeline.push(preview)
     commit?.()
     for (const listener of this.listeners) {
       try { listener(event) } catch { this.listeners.delete(listener) }

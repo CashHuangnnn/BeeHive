@@ -1,8 +1,8 @@
 import { mockModel, tools } from "./agent"
 import { runTurn } from "./loop"
-import { createDeepSeekModel } from "./deepseek"
-import { loadDeepSeekKey } from "./config"
-import { efforts, models, modelSettings } from "./models"
+import { onlineForTurn } from "./chat-completions"
+import { ProviderKeys } from "./provider-keys"
+import { defaultModel, efforts, minimalEffort, models, modelSettings } from "./models"
 
 async function main() {
   const args = process.argv.slice(2)
@@ -18,9 +18,9 @@ async function main() {
     flags[flag] = args.shift()!
   }
   // CLI 保留默认关闭思考的行为。指定模型或强度后复用工作台的流式适配器。
-  const settings = modelSettings({ model: flags["--model"], reasoningEffort: flags["--effort"] ?? "none" })
-  const model = offline ? mockModel : createDeepSeekModel(loadDeepSeekKey(), undefined,
-    Object.keys(flags).length ? { ...settings, emit() {} } : undefined)
+  const id = flags["--model"] ?? defaultModel
+  const settings = modelSettings({ model: id, reasoningEffort: flags["--effort"] ?? minimalEffort(id) })
+  const model = offline ? mockModel : onlineForTurn(new ProviderKeys())({ ...settings, emit() {} })
   const question = args.join(" ") || "现在几点了？"
   console.log(offline ? "模拟模型 · 离线" : models[settings.model].version + " · 思考强度 " + efforts[settings.reasoningEffort])
   const messages = await runTurn(question, model, tools)

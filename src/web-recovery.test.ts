@@ -1,4 +1,5 @@
 import { strict as assert } from "assert"
+import { AgentError } from "./errors"
 import { calendarTools } from "./calendar"
 import { profiles } from "./budget"
 import { createDeepSeekModel, type Completion } from "./deepseek"
@@ -85,6 +86,7 @@ async function recovery() {
   assert.match(direct.requests[1].messages[0].content, /本步最多读取 3 页/)
   const read = await replay([batch(...pages(3)), success])
   assert.equal(read.stats.fetches, 3)
+  assert.equal(read.requests[2].tools, undefined)
   assert.match(read.requests[2].messages[0].content, /已读取 3 页正文/)
   const full = await replay([more, success])
   assert.deepEqual(full.actions, [["source_cap", "correct_request"]])
@@ -113,22 +115,22 @@ async function recovery() {
     [more, more, "tool_call_in_answer_only"], [four, answer(" "), "empty_text"],
     [four, answer(markup), "markup_in_text"], [four, answer("文本", markup), "markup_in_reasoning"],
   ] as const) {
-    const result = await replay([over, over, bad, success])
+    // 两次额外请求已经用于额度纠错和收尾，不能继续发第三次。
+    const result = await replay([over, over, bad])
     const cap = over === more ? "source_cap" : "fetch_cap"
-    assert.deepEqual(result.actions, [[cap, "correct_request"], [cap, "finalize"], [reason, "regenerate"]])
+    assert.deepEqual(result.actions, [[cap, "correct_request"], [cap, "finalize"], [reason, "fallback"]])
     assert.equal(result.rejected[2].finishReason, bad.choices[0].finish_reason)
     assert.equal(result.rejected[2].hasToolCalls, bad === more)
     assert.equal(result.stats.fetches, 0)
     assert.equal(result.totals.corrections, 1)
-    assert.equal(result.totals.regenerations, 1)
+    assert.equal(result.totals.regenerations, 0)
     assert.equal(result.requests[3].tools, undefined)
-    assert.equal(result.requests[4].tools, undefined)
-    assert.equal(result.degraded, false)
+    assert.equal(result.degraded, true)
   }
   assert.equal((await replay([four, success])).stats.fetches, 0)
-  const failed = await replay([four, four, answer(""), answer(markup)])
+  const failed = await replay([four, answer(""), answer(markup)])
   assert(failed.degraded)
-  assert.equal(failed.rejected[3].nextAction, "fallback")
+  assert.equal(failed.rejected[2].nextAction, "fallback")
   const final = await replay([four, answer("")], 3)
   assert.deepEqual(final.actions, [["fetch_cap", "finalize"], ["empty_text", "fallback"]])
   assert(final.degraded)
@@ -175,5 +177,99 @@ async function guards() {
   assert.equal(ends[2].nextAction, "fail")
 }
 
-recovery().then(guards).then(() => console.log("检索恢复测试通过，覆盖来源与读页额度、独立补答、拒绝原因、回放、权限和取消"))
+// 与故障同形的请求序列。只替换上游网络，沿用实际工具调度、消息构建、解析和错误处理。
+async function streamed(mode: "fine" | "wide" | "limit" | "interrupt" | "twice" | "protocol") {
+  const { session } = fixture()
+  let calls = 0, accepted = 0
+  const trace = startAgentTrace(() => {}, "deepseek-v4-pro", 0)
+  const ends: Extract<LoopEvent, { type: "model_end" }>[] = []
+  const model = createDeepSeekModel("offline", async (_, body, options) => {
+    const step = ++calls
+    const sent = body as Request & { max_tokens: number; reasoning_effort?: string }
+    if (step <= 3) assert.equal(sent.reasoning_effort, "max")
+    if (step === 1) return first
+    if (step === 2) return batch(...pages(3))
+    assert.equal(sent.tools, undefined)
+    if (step === 4) {
+      assert.equal(sent.max_tokens, 4096)
+      assert.equal(sent.reasoning_effort, undefined)
+      assert.doesNotMatch(JSON.stringify(sent.messages), /不应进入补答|隐私记忆|失败草稿|公开关键词|tool_calls/)
+      if (mode === "twice") throw new AgentError("STREAM_INTERRUPTED", "第二次断开")
+      return success
+    }
+    assert.equal(step, 3)
+    async function* stream() {
+      if (mode === "protocol") { yield "data: {broken\n\n"; return }
+      if (mode === "limit" || mode === "twice" || mode === "interrupt") {
+        yield 'data: {"choices":[{"delta":{"content":"失败草稿"}}]}\n\n'
+        if (mode !== "interrupt") yield ":" + "a".repeat(512) + "\n\n"
+        return
+      }
+      const width = mode === "fine" ? 1 : 10
+      for (let i = 0; i < 8000; i += width) {
+        const frame = { id: "fake-00000000000000000000000000000000", object: "chat.completion.chunk",
+          created: 1700000000, model: "deepseek-v4-pro", system_fingerprint: "fp_0123456789",
+          choices: [{ index: 0, delta: { reasoning_content: "研".repeat(width) }, logprobs: null, finish_reason: null }] }
+        yield "data: " + JSON.stringify(frame) + "\n\n"
+      }
+      yield 'data: {"choices":[{"delta":{"content":"完整回答"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+    }
+    return readStream(stream(), options!.emit, { reportStream: options?.reportStream,
+      limits: mode === "limit" || mode === "twice" ? { wire: 512 } : undefined })
+  }, { model: "deepseek-v4-pro", reasoningEffort: "max", thinking: true, maxTokens: web.maxTokens, emit(e) {
+    if (e.type === "delta" && e.field === "reasoning") accepted += e.value.length
+  } })
+  const work = runTurn("调研《同舟共济》", model, session.registry, 8, { ...web, evidence: session,
+    context: { window: 32768, output: 8192, memories: ["隐私记忆"] },
+    onEvent(e) { trace.observe(e); if (e.type === "model_end") ends.push(e) } })
+  if (mode === "protocol") {
+    await assert.rejects(work, { code: "MODEL_PROTOCOL" })
+    assert.equal(calls, 3)
+    return
+  }
+  const result = await work
+  assert.equal(session.stats().searches, 2)
+  assert.equal(session.stats().fetches, 3)
+  assert.equal(session.stats().sources, 10)
+  assert.equal(ends[2].phase, "final")
+  assert.equal(result.filter(m => m.type === "answer").length, 1)
+  assert(!JSON.stringify(result).includes("失败草稿"))
+  assert.equal(trace.summary().usageComplete, false)
+  const answer = result[result.length - 1]
+  assert(answer.type === "answer")
+  if (mode === "fine" || mode === "wide") {
+    assert.equal(calls, 3)
+    assert.equal(accepted, 8000)
+    assert.equal(answer.text, "完整回答")
+    assert.equal(ends[2].stream?.reasoningBytes, 24000)
+    assert.equal(ends[2].stream!.bytes > 2_000_000, mode === "fine")
+  } else {
+    assert.equal(calls, 4)
+    assert.equal(ends[2].code, mode === "interrupt" ? "STREAM_INTERRUPTED" : "MODEL_STREAM_SIZE_LIMIT")
+    assert.equal(ends[3].phase, "repair")
+    assert.equal(trace.degraded, mode === "twice")
+    if (trace.degraded) assert.match(answer.text, /example.org/)
+    else assert.equal(answer.text, "根据报道，仍需核实。")
+  }
+}
+
+async function matrix() {
+  for (const mode of ["fine", "wide", "limit", "interrupt", "twice", "protocol"] as const) await streamed(mode)
+  let tries = 0
+  await runTurn("查询", async () => {
+    if (++tries === 1) throw new AgentError("MODEL_HTTP", "临时故障", 503)
+    return { type: "answer", text: "已恢复" }
+  }, new Map(), 4, { canRetryRequest: () => true })
+  assert.equal(tries, 2)
+  for (const [status, delivered, delay] of [[401, false, 0], [503, true, 0], [429, false, 300000]] as const) {
+    tries = 0
+    await assert.rejects(runTurn("查询", async () => {
+      tries++
+      throw new AgentError("MODEL_HTTP", "请求失败", status, undefined, delay)
+    }, new Map(), 4, { canRetryRequest: () => !delivered }), { code: "MODEL_HTTP" })
+    assert.equal(tries, 1)
+  }
+}
+
+recovery().then(guards).then(matrix).then(() => console.log("检索恢复测试通过，覆盖来源与读页额度、独立补答、拒绝原因、回放、权限和取消"))
   .catch(error => { console.error(error); process.exitCode = 1 })

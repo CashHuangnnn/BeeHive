@@ -4,7 +4,7 @@ import type { ProviderEvent } from "./stream"
 import type { Log } from "./logger"
 import { loadSetting } from "./config"
 import type { profiles } from "./budget"
-import { defaultModel, models, type Effort, type ModelId } from "./models"
+import { defaultModel, minimalEffort, models, type Effort, type ModelId } from "./models"
 
 export function elapsed(start: number) {
   return Math.round((performance.now() - start) * 100) / 100
@@ -12,6 +12,7 @@ export function elapsed(start: number) {
 
 // 单价为每百万 tokens 的人民币价格，实际价格由部署方提供。计费字段不完整时不展示金额。
 export function loadPrices(read: (key: string) => string | undefined = loadSetting, model: ModelId = defaultModel) {
+  if (models[model].provider !== "deepseek") return
   const prefix = model === "deepseek-v4-pro" ? "DEEPSEEK_PRO_" : "DEEPSEEK_"
   const rates = ["INPUT", "CACHED", "OUTPUT"].map(key => {
     const value = read(prefix + key + "_CNY_PER_M")
@@ -36,6 +37,7 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
   let ended = false
   const { profile, prices } = options
   const usage = new Map<number, { input: number; output: number; cached?: number }>()
+  let compacted = false, incomplete = false
   let degraded = false, rejected = 0, corrections = 0, regenerations = 0
   const selection = { model, modelVersion: model === "mock" ? undefined : models[model].version,
     reasoningEffort: options.reasoningEffort }
@@ -50,7 +52,7 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
       if (cached === undefined) cachedKnown = false
       else cachedTokens += cached
     }
-    const usageComplete = steps > 0 && usage.size === steps
+    const usageComplete = !incomplete && steps > 0 && usage.size === steps + Number(compacted)
     const costCny = prices && usageComplete && cachedKnown ?
       ((inputTokens - cachedTokens) * prices.input + cachedTokens * prices.cached + outputTokens * prices.output) / 1_000_000 : undefined
     return { ...selection, profile, rejected, corrections, regenerations, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, usageComplete,
@@ -73,12 +75,21 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
         return
       }
       case "model_start":
+        if (event.context?.auto) {
+          const { outcome, turns, ms, usage: cost, attempts, stopped, trigger } = event.context.auto
+          compacted = true
+          incomplete = !!event.context.auto.incomplete
+          if (cost) usage.set(0, cost)
+          log("info", "context.compact", { outcome, turns, ms, attempts, stopped, trigger, input: cost?.input, output: cost?.output })
+        }
         steps = event.step
         if (event.phase === "correct") corrections++
         if (event.phase === "repair") regenerations++
         modelStart = performance.now()
         log("info", "model.start", { step: steps, phase: event.phase, messages: event.messages, tools: event.tools.length,
-          model, reasoningEffort: event.plainTextRepair ? "none" : options.reasoningEffort })
+          model, reasoningEffort: event.plainTextRepair && model !== "mock" ? minimalEffort(model) : options.reasoningEffort, inputEstimate: event.context?.estimated,
+          meter: event.context?.meter, adjustment: event.context?.adjustment, inputBudget: event.context?.budget, keepTokens: event.context?.keep,
+          condensed: event.context?.condensed, pruned: event.context?.pruned, recalled: event.context?.recalled })
         return
       case "turn_degraded":
         degraded = true
@@ -87,7 +98,7 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
         modelStart = undefined
         if (event.action === "rejected") rejected++
         log(event.code ? "warn" : "info", "model.end", {
-          step: event.step, outcome: event.code ? "rejected" : "ok", code: event.code, action: event.action, count: event.count, ms: Math.round(event.ms * 100) / 100,
+          step: event.step, outcome: event.nextAction === "fail" ? "error" : event.code ? "rejected" : "ok", code: event.code, action: event.action, count: event.count, ms: Math.round(event.ms * 100) / 100,
           phase: event.phase, reason: event.reason, nextAction: event.nextAction, finishReason: event.finishReason,
           textLength: event.textLength, hasToolCalls: event.hasToolCalls, requestedCalls: event.requestedCalls,
           requestedSearches: event.requestedSearches, requestedFetches: event.requestedFetches,
@@ -95,6 +106,10 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
           remainingFetches: event.remainingFetches, batchCapacity: event.batchCapacity, remainingCalls: event.remainingCalls,
           remainingSteps: event.remainingSteps, remainingMs: event.remainingMs,
           corrections: event.corrections, regenerations: event.regenerations,
+          recoveryRequests: event.recoveryRequests, usageMissing: !usage.has(event.step),
+          streamBytes: event.stream?.bytes, frames: event.stream?.frames, firstDeltaMs: event.stream?.firstDeltaMs,
+          maxGapMs: event.stream?.maxGapMs, textBytes: event.stream?.textBytes,
+          reasoningBytes: event.stream?.reasoningBytes, toolBytes: event.stream?.toolBytes,
         })
         return
       case "tool_reused":

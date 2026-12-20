@@ -1,6 +1,10 @@
 // code 用于排障，message 用于界面。日志不复制可能包含输入数据的 message。
 type ErrorCode =
+  | "CONTEXT_LIMIT" | "MODEL_CONTEXT_OVERFLOW"
   | "MODEL_HTTP" | "MODEL_TIMEOUT" | "MODEL_CONFIG" | "MODEL_INCOMPLETE"
+  | "MODEL_STREAM_SIZE_LIMIT" | "MODEL_STREAM_LINE_LIMIT" | "MODEL_STREAM_EVENT_LIMIT"
+  | "MODEL_PAYLOAD_LIMIT" | "MODEL_TOOL_ARGS_LIMIT" | "MODEL_HEADER_TIMEOUT" | "MODEL_NETWORK"
+  | "MODEL_STREAM_IDLE" | "MODEL_STREAM_STALLED"
   | "STREAM_INTERRUPTED" | "TOOL_DENIED" | "INVALID_TOOL_ARGS" | "STEP_LIMIT"
   | "MCP_CONFIG" | "MCP_HTTP" | "MCP_TIMEOUT" | "MCP_PROTOCOL" | "MCP_TOOL" | "CC06_SESSION"
   | "MODEL_PROTOCOL" | "TOOL_LIMIT" | "TOOL_REPEAT" | "TOOL_TIMEOUT" | "TOOL_FAILED"
@@ -8,7 +12,7 @@ type ErrorCode =
   | "SEARCH_UNAVAILABLE" | "SEARCH_LIMIT" | "FETCH_UNAVAILABLE" | "INVALID_ANSWER" | "RESEARCH_TIMEOUT" | "MODEL_LENGTH"
 
 export class AgentError extends Error {
-  constructor(readonly code: ErrorCode, message: string, readonly upstreamStatus?: number, readonly businessCode?: string) {
+  constructor(readonly code: ErrorCode, message: string, readonly upstreamStatus?: number, readonly businessCode?: string, readonly retryAfterMs?: number) {
     super(message)
   }
 }

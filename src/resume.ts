@@ -1,9 +1,11 @@
+import { contextPolicy, project } from "./context"
 import { performance } from "perf_hooks"
 import { mockModel, tools } from "./agent"
 import { profiles } from "./budget"
 import { withDeadline } from "./deadline"
 import { AgentError } from "./errors"
 import { parseHistory } from "./history"
+import { withHistoryTools } from "./history-tools"
 import { validateReply, type Message } from "./loop"
 import { modelSettings } from "./models"
 import { formatSearchResults, withWebSearch } from "./search"
@@ -25,7 +27,8 @@ export function resumeTurn(online: OnlineModel): Resume {
     let messages: Message[], settings: ReturnType<typeof modelSettings> | undefined
     try {
       settings = point.settings && modelSettings(point.settings)
-      const registry = point.profile === "web" ? withWebSearch(tools) : tools
+      const local = withHistoryTools(tools)
+      const registry = point.profile === "web" ? withWebSearch(local) : local
       // 复用配对与参数校验，临时闭合当前轮，空答案不送入模型。
       messages = parseHistory([...point.messages, { type: "answer", text: "" }], registry).slice(0, -1)
       if (messages.some(m => m.type === "answer" ||
@@ -56,11 +59,16 @@ export function resumeTurn(online: OnlineModel): Resume {
         send(event)
       }
       const start = performance.now()
-      emit({ type: "model_start", step, phase: "final", messages: history.length, tools: [] })
+      // 重启只带回当前会话摘要。个人记忆凭证不落盘，恢复时不重新读取其他会话的资料。
+      let requested = false
       try {
+        const view = project(history, prior.length, [], {
+          ...contextPolicy(point.profile, settings?.model), digest: session.summary })
+        emit({ type: "model_start", step, phase: "final", messages: view.input.length, tools: [], context: view.report })
+        requested = true
         const answer = await withDeadline(signal, ms, timeout, async child => {
           const model = settings ? online({ ...settings, maxTokens: budget.maxTokens, signal: child, emit }) : mockModel
-          const reply = await model(history, [], child, { phase: "final", batchCapacity: 0, web: point.web,
+          const reply = await model(view.input, [], child, { phase: "final", recovering: true, batchCapacity: 0, web: point.web, reference: view.reference,
             notice: "服务中断后根据已经取得的材料完成回答，不足之处请明确说明。" })
           validateReply(reply)
           if (reply.type !== "answer") throw new AgentError("INVALID_ANSWER", "恢复阶段只能生成答案")
@@ -71,7 +79,7 @@ export function resumeTurn(online: OnlineModel): Resume {
         return { type: "done", outcome: "ok", messages: [...messages, answer], metrics: trace.summary() }
       } catch (error) {
         if (!signal.aborted && error instanceof AgentError && point.materials?.length) {
-          emit({ type: "model_end", step, action: "rejected", code: error.code, ms: performance.now() - start, count: 0 })
+          if (requested) emit({ type: "model_end", step, action: "rejected", code: error.code, ms: performance.now() - start, count: 0 })
           emit({ type: "turn_degraded", code: error.code })
           trace.end("degraded")
           const text = "恢复后未能生成综合回答，以下为已保存的检索资料。\n\n" +

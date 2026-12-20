@@ -1,11 +1,14 @@
 import { chmodSync, mkdirSync } from "fs"
 import { dirname } from "path"
 import type { Message } from "./loop"
+import type { Memory } from "./memory"
+import type { Digest } from "./context"
+import { SessionArchive } from "./archive"
 import { RunError, type Checkpoint, type RunEvent, type RunStatus, type SavedRun } from "./run"
 
 // 项目的旧版 @types/node 没有 node:sqlite。只声明本模块需要的同步接口。
 type Value = string | number | null
-interface Database {
+export interface Database {
   exec(sql: string): void
   prepare(sql: string): {
     run(...args: Value[]): { changes: number }
@@ -25,6 +28,7 @@ function encode(value: unknown) {
 }
 
 export class SessionStore {
+  readonly archive: SessionArchive
   private readonly db!: Database
   private readonly lock: Database
   private readonly reserved = new Map<string, number>()
@@ -42,6 +46,7 @@ export class SessionStore {
     }
     try {
       this.db = new DatabaseSync(file)
+      this.archive = new SessionArchive(this.db)
       chmodSync(file, 0o600)
       this.initialize()
     } catch (error) {
@@ -53,7 +58,7 @@ export class SessionStore {
 
   private initialize() {
     const [version] = this.rows<{ user_version: number }>("PRAGMA user_version")
-    if (version.user_version > 1) throw new Error("本地会话库版本过高")
+    if (version.user_version > 3) throw new Error("本地会话库版本过高")
     this.db.exec(`PRAGMA foreign_keys=ON;
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
@@ -78,8 +83,20 @@ export class SessionStore {
       CREATE TABLE IF NOT EXISTS receipts(
         runId TEXT REFERENCES runs ON DELETE CASCADE, step INTEGER, callId TEXT, name TEXT NOT NULL,
         status TEXT NOT NULL, eventSeq INTEGER NOT NULL, PRIMARY KEY(runId, step, callId));
-      PRAGMA user_version=1;
-      COMMIT;`)
+      CREATE TABLE IF NOT EXISTS summaries(
+        session TEXT PRIMARY KEY REFERENCES sessions ON DELETE CASCADE, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS memories(
+        owner TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, pinned INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL, PRIMARY KEY(owner,id), UNIQUE(owner,text));
+      `)
+    try {
+      this.archive.initialize()
+      if (version.user_version < 3) this.archive.migrate()
+      this.db.exec("PRAGMA user_version=3; COMMIT;")
+    } catch (error) {
+      this.db.exec("ROLLBACK")
+      throw error
+    }
   }
 
   private rows<T>(sql: string, ...args: Value[]) {
@@ -117,6 +134,39 @@ export class SessionStore {
     this.write("DELETE FROM sessions WHERE id=?", id)
   }
 
+  memories(owner: string): Memory[] {
+    return this.rows<Omit<Memory, "pinned"> & { pinned: number }>(
+      "SELECT id,text,pinned,updatedAt FROM memories WHERE owner=? ORDER BY pinned DESC,updatedAt DESC,id", owner)
+      .map(m => ({ ...m, pinned: !!m.pinned }))
+  }
+
+  saveMemory(owner: string, entry: Memory) {
+    this.write(`INSERT INTO memories(owner,id,text,pinned,updatedAt) VALUES(?,?,?,?,?)
+      ON CONFLICT(owner,id) DO UPDATE SET text=excluded.text,pinned=excluded.pinned,updatedAt=excluded.updatedAt`,
+      owner, entry.id, entry.text, Number(entry.pinned), entry.updatedAt)
+  }
+
+  removeMemory(owner: string, id?: string) {
+    if (id) this.write("DELETE FROM memories WHERE owner=? AND id=?", owner, id)
+    else this.write("DELETE FROM memories WHERE owner=?", owner)
+  }
+
+  digest(session: string): Digest | undefined {
+    const [row] = this.rows<{ payload: string }>("SELECT payload FROM summaries WHERE session=?", session)
+    return row && JSON.parse(row.payload)
+  }
+
+  private saveHistory(session: string, history: Message[][], digest: Digest | undefined, now: number) {
+    this.archive.mark(session, history.length, digest, now)
+    this.check(this.write("UPDATE sessions SET history=?,touched=? WHERE id=?", encode(history), now, session))
+    if (digest) this.write("INSERT OR REPLACE INTO summaries(session,payload) VALUES(?,?)", session, encode(digest))
+    else this.write("DELETE FROM summaries WHERE session=?", session)
+  }
+
+  compact(session: string, history: Message[][], digest: Digest | undefined, now: number) {
+    this.transaction(() => this.saveHistory(session, history, digest, now))
+  }
+
   headers(now: number) {
     this.write("DELETE FROM sessions WHERE touched<=?", now - retention)
     return this.rows<Header>("SELECT * FROM sessions ORDER BY touched")
@@ -143,7 +193,12 @@ export class SessionStore {
 
   save(id: string, point: Checkpoint) {
     const payload = encode(point)
-    if (Buffer.byteLength(payload) > 2_000_000) throw new Error("检查点超出上限")
+    const bytes = Buffer.byteLength(payload)
+    if (bytes > 2_000_000) {
+      // 无法恢复这一批时必须同时作废旧检查点。当前进程仍可以继续无重放地生成回答。
+      this.check(this.write("UPDATE runs SET checkpoint=NULL WHERE id=? AND status='running' AND claimed=0", id))
+      return bytes
+    }
     this.check(this.write("UPDATE runs SET checkpoint=? WHERE id=? AND status='running' AND claimed=0", payload, id))
   }
 
@@ -151,7 +206,7 @@ export class SessionStore {
     if (count !== 1) throw new RunError(409, "STALE_RUN", "执行状态已改变")
   }
 
-  record(session: string, identity: Identity, event: RunEvent, status: RunStatus, now: number, history?: Message[][]) {
+  record(session: string, identity: Identity, event: RunEvent, status: RunStatus, now: number, history?: Message[][], digest?: Digest) {
     const { runId: id, seq } = event
     // 只为流式序号预留水位，不逐 token 写库。崩溃后跳过预留段，旧游标先重读快照。
     if (event.type === "delta") {
@@ -188,7 +243,10 @@ export class SessionStore {
       if (status !== "running") {
         this.write("UPDATE runs SET checkpoint=NULL WHERE id=?", id)
         this.write("UPDATE receipts SET status='unknown' WHERE runId=? AND status='pending'", id)
-        if (history) this.check(this.write("UPDATE sessions SET history=?,touched=? WHERE id=?", encode(history), now, session))
+        if (history && event.type === "done") {
+          this.archive.append(session, event.messages, now)
+          this.saveHistory(session, history, digest, now)
+        }
         else this.touch(session, now)
         // 单独保留提交 ID，快照淘汰后仍不能重复执行旧消息。
         const sizes = this.rows<{ id: string; bytes: number }>(`SELECT r.id,SUM(length(CAST(e.payload AS BLOB))) bytes

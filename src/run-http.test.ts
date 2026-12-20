@@ -19,7 +19,7 @@ async function test() {
           assert.equal(context.materials?.length, 10)
           return { type: "answer", text: "恢复后的回答" }
         }
-        if (context.phase === "final") return { type: "answer", text: " " }
+        if (context.phase === "final" || context.phase === "correct") return { type: "answer", text: " " }
         return { type: "tool_call", name: "web_search", callId: "search-id", args: { query: "public-search", limit: 10 } }
       }
       const last = history[history.length - 1]
@@ -140,7 +140,7 @@ async function test() {
     assert.equal(snapshot.status, "completed")
     assert.deepEqual(snapshot.events, recovered)
     assert.deepEqual(recovered.filter(e => e.action === "rejected").map(e => [e.reason, e.nextAction]), [
-      ["source_cap", "correct_request"], ["source_cap", "finalize"], ["empty_text", "regenerate"],
+      ["source_cap", "correct_request"], ["empty_text", "regenerate"],
     ])
     for (const secret of [a.token, b.token, job.question, front.question, web.token, query.question,
       "public-search", "example.org", "恢复后的回答"]) assert(!logs.join("").includes(secret))

@@ -22,7 +22,7 @@ async function replay(bad: string, finish: string, fix: boolean) {
   let step = 0
   const model = createDeepSeekModel("offline", async (_, body, options) => {
     const request = body as { thinking: object; tools?: object[]; messages: { role: string; content: string; tool_call_id: string }[]; max_tokens: number }
-    assert.equal(request.max_tokens, 8192)
+    assert.equal(request.max_tokens, step < 2 ? 8192 : 4096)
     assert.equal((body as { model: string }).model, "deepseek-v4-pro")
     if (step < 2) assert.equal((body as { reasoning_effort: string }).reasoning_effort, "max")
     else assert(!("reasoning_effort" in body))

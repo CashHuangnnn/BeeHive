@@ -190,7 +190,7 @@ async function storageTest() {
       await new Promise(resolve => setImmediate(resolve))
     }
     assert.equal(store.load(idle.sessionId).length, 4)
-    const running = (mode: "foreground" | "background") => {
+    const running = (mode: "foreground" | "background", oversize = false) => {
       const entry = original.create(true)
       const item = original.get(entry.sessionId, "Bearer " + entry.token)
       const { run } = item.start(randomUUID(), mode, randomUUID(), log, () => ({
@@ -202,17 +202,24 @@ async function storageTest() {
             { type: "tool_call", name: "get_time", callId: "clock", args: {} },
             { type: "tool_result", name: "get_time", callId: "clock", value: "12:00:00" },
           ] })
+          if (oversize) save?.({ version: 1, profile: "general", deadline: now + 5000, step: 2, remainingCalls: 10,
+            messages: [{ type: "user", text: "保".repeat(670_000) }] })
           return wait()
         },
       }))
       return { ...entry, runId: run.id }
     }
+    const huge = running("background", true)
     const expired = running("background")
     const foreground = running("foreground")
     await new Promise(resolve => setImmediate(resolve))
     now += 101
     const after = open()
     after.restore(log, resumeTurn(() => { throw new Error("过期与前台任务均禁止重新调用模型") }))
+    const missing = after.get(huge.sessionId, "Bearer " + huge.token).find(huge.runId).snapshot()
+    const terminal = missing.events[missing.events.length - 1]
+    assert(terminal.type === "error" && terminal.code === "CHECKPOINT_LIMIT")
+    assert(missing.events.some(e => e.type === "checkpoint_skipped" && e.bytes > 2_000_000))
     const restored = after.get(idle.sessionId, "Bearer " + idle.token)
     assert.equal(restored.history("新问题").length, 24)
     assert.throws(() => restored.find(undefined, evicted), { code: "NOT_FOUND" })

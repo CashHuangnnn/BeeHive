@@ -2,14 +2,15 @@ import { strict as assert } from "assert"
 import { createDeepSeekModel } from "./deepseek"
 import { runTurn } from "./loop"
 import { calendarTools } from "./calendar"
-import { efforts, models, modelSettings } from "./models"
+import { models, modelSettings } from "./models"
 import { loadPrices } from "./trace"
 
 async function test() {
   assert.deepEqual(modelSettings({}), { model: "deepseek-flash", thinking: true, reasoningEffort: "low" })
   assert.equal(modelSettings({ thinking: false }).reasoningEffort, "none")
-  for (const model of Object.keys(models)) {
-    for (const reasoningEffort of Object.keys(efforts)) {
+  for (const [model, info] of Object.entries(models)) {
+    if (info.provider !== "deepseek") continue
+    for (const reasoningEffort of info.efforts) {
       const selected = modelSettings({ model, reasoningEffort })
       const adapter = createDeepSeekModel("offline", async (_, body) => {
         const request = body as { model: string; thinking: object; reasoning_effort?: string }

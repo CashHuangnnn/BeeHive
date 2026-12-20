@@ -1,3 +1,6 @@
+import { contextPolicy } from "./context"
+import { autoCompactor, semanticSummary, type StagedSummary } from "./compaction"
+import { AgentError } from "./errors"
 import { runTurn, type Model } from "./loop"
 import type { StreamOptions } from "./stream"
 import type { Log } from "./logger"
@@ -7,6 +10,7 @@ import { mockModel, tools } from "./agent"
 import { createWebSession } from "./search"
 import type { McpCall } from "./mcp"
 import { parseHistory } from "./history"
+import { isHistoryTool, withHistoryTools, type HistoryAccess } from "./history-tools"
 import { selectTools } from "./tools"
 import type { Cc06 } from "./cc06"
 import type { Inputs } from "./sop06"
@@ -16,7 +20,8 @@ import { modelSettings } from "./models"
 
 export type OnlineModel = (options: StreamOptions) => Model
 export type Integrations = { cc06?: Cc06; unavailable?: boolean; search?: McpCall }
-export const source = (name: string) => tools.has(name) ? "native" : name === "web_search" || name === "web_fetch" ? "exa" : "cc06"
+export const source = (name: string) => tools.has(name) ? "native" : isHistoryTool(name) ? "history" :
+  name === "web_search" || name === "web_fetch" ? "exa" : "cc06"
 
 // 公开的工具范围和本轮的用户确认分开检查。模型历史不会被用作授权依据。
 function privateInputs(data: Record<string, unknown>): Inputs {
@@ -37,23 +42,26 @@ function privateInputs(data: Record<string, unknown>): Inputs {
 
 // 新旧 API 使用同一套输入验证、业务授权、执行预算和模型调用逻辑。
 export function prepareTurn(data: Record<string, unknown>, chatKey: string, log: Log, onlineModel: OnlineModel,
-  { cc06, search }: Integrations, managed?: Session) {
+  { cc06, search }: Integrations, managed?: Session, recall?: (question: string) => string[], historyAccess?: HistoryAccess) {
   const mock = managed?.mock ?? (data.mock === true)
   if (mock && (data.model !== undefined || data.reasoningEffort !== undefined)) {
     throw new Error("模拟模型不能指定在线模型或思考强度")
   }
   const settings = mock ? undefined : modelSettings(data)
+  if (data.autoCompact !== undefined && typeof data.autoCompact !== "boolean") throw new Error("自动提炼选项无效")
   if (typeof data?.question !== "string" || !data.question.trim() || data.question.length > 16000) {
     throw new Error("请输入 1 到 16000 个字符")
   }
   const inputs = privateInputs(data)
-  const session = createWebSession(tools, search)
+  const local = historyAccess && managed && !mock && !managed.hasBusiness ? withHistoryTools(tools, historyAccess) : tools
+  const session = createWebSession(local, search)
   const catalog = session.registry
   const registry = cc06?.bind(catalog, chatKey, inputs) ?? catalog
   const prior = managed?.history(data.question) ?? parseHistory(data.prior ?? [], registry)
-  // 旧客户端传 true 或不传 tools 时仍只开启本地工具，MCP 必须逐个点名。
-  const enabled = selectTools(Array.isArray(data.tools) ? registry : tools, data.tools)
+  // 普通受管会话的本地工具包括授权范围内的历史查询。显式传数组时严格遵照列表。
+  const enabled = selectTools(Array.isArray(data.tools) ? registry : local, data.tools)
   const remote = [...enabled.keys()].filter(name => source(name) === "cc06")
+  if (remote.length && [...enabled.keys()].some(isHistoryTool)) throw new Error("客服会话不能查询普通历史")
   if (!chatKey && remote.length) throw new Error("使用 CC06 需要有效的对话 ID")
   const phase = cc06?.view(chatKey)
   // 防止模型把客服结果拼进对外查询。只允许在没有客服工具和业务上下文时搜索。
@@ -77,9 +85,20 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
     inputs.transactionChoice ? "已在面板确认交易，请查询该笔交易的详情并解释失败原因及扣账情况。" : data.question.trim()
   const profile = web ? "web" : remote.length ? "cc06" : "general"
   const budget = profiles[profile]
+  const canPersonalize = managed && !managed.hasBusiness && !remote.length
+  const staged: StagedSummary = {}
+  const context = {
+    ...contextPolicy(profile, managed?.hasBusiness ? undefined : settings?.model),
+    meter: canPersonalize && settings ? managed.meter : undefined,
+    route: JSON.stringify([profile, settings?.model, settings?.reasoningEffort]),
+    digest: canPersonalize ? managed.summary : undefined,
+    memories: canPersonalize ? recall?.(question) : undefined,
+  }
   const prices = settings && loadPrices(undefined, settings.model)
   const work: Work = async (signal, send, save) => {
     const deadline = Date.now() + budget.limits.timeoutMs
+    let inputUsage: number | undefined
+    let attemptId = 0, delivered = false
     const release = remote.length ? cc06?.reserve(chatKey) : undefined
     const trace = startAgentTrace(log, settings?.model ?? "mock", prior.length, {
       profile, prices, reasoningEffort: settings?.reasoningEffort, webStats: web ? session.stats : undefined,
@@ -88,19 +107,35 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
     signal.addEventListener("abort", cancel, { once: true })
     function emit(event: Progress) {
       if (signal.aborted) return
+      if (event.type === "model_start") {
+        inputUsage = undefined
+        attemptId = event.step
+        delivered = false
+      }
+      if (event.type === "delta") {
+        delivered = true
+        event = { ...event, attemptId }
+      }
+      if (event.type === "usage") inputUsage = event.input
       trace.observe(event)
       send(event)
     }
     try {
+      const compact = settings && canPersonalize && data.autoCompact !== false && managed.allowCompact()
+        ? autoCompactor(context, semanticSummary(onlineModel, settings.model), staged, managed.storagePressure())
+        : undefined
+      const timeoutMs = Math.min(budget.limits.timeoutMs, deadline - Date.now())
+      if (timeoutMs <= budget.reserveMs) throw new AgentError("TURN_TIMEOUT", "本轮执行超时")
       const blocked = phase && remote.length === enabled.size && remote.length &&
         remote.every(name => !enabled.get(name)?.available?.())
       const model: Model = blocked && phase ? async () => ({ type: "answer", text: phase.hint })
         : settings ? onlineModel({ emit, signal, maxTokens: budget.maxTokens, ...settings }) : mockModel
       const messages = await runTurn(question, model, intent ? selectTools(enabled, [intent]) : enabled, budget.maxSteps, {
-        prior,
+        prior, context, compact, usageInput: () => inputUsage,
+        canRetryRequest: () => !!settings && !!canPersonalize && !delivered && inputUsage === undefined,
         signal,
         onEvent: emit,
-        limits: budget.limits, reserveMs: budget.reserveMs,
+        limits: { ...budget.limits, timeoutMs }, reserveMs: budget.reserveMs,
         evidence: web ? session : undefined,
         checkpoint: save && profile !== "cc06" ? point =>
           save({ ...point, version: 1, deadline, profile, settings }) : undefined,
@@ -116,5 +151,5 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
       release?.()
     }
   }
-  return { work, business: remote.length > 0 }
+  return { work, business: remote.length > 0, staged }
 }
