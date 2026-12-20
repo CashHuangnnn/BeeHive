@@ -96,6 +96,7 @@ chmod 600 .env.local
 | `DEEPSEEK_PRO_INPUT_CNY_PER_M`、`DEEPSEEK_PRO_CACHED_CNY_PER_M`、`DEEPSEEK_PRO_OUTPUT_CNY_PER_M` | 环境变量或 `.env.local` | 未配置 | Pro 独立单价（元），缺少配置时省略估算 |
 | `CC06_MCP_CONFIG` | 环境变量或 `.env.local` | 未配置 | 指向包含 `mcpServers.cc06` 的本地 JSON 文件 |
 | `BEEHIVE_PERSISTENCE` | 启动环境变量 | 开启 | 设为 `off` 时只使用内存，不读取或删除已有数据库 |
+| `BEEHIVE_TOOL_SEARCH_FLASH` | 环境变量或 `.env.local` | `none` | 工具检索的 Flash 思考档。可选 `none` 关闭思考、`low` 低思考、`off` 仅本地。无效值按 `off` 处理。服务端关闭后客户端不能开启 |
 | `BEEHIVE_CONTEXT_TOKENS` | 环境变量或 `.env.local` | DeepSeek 524288，其他 32768 | 全局工作窗口覆盖，含输出预留。最小 16384，DeepSeek 普通和联网对话最大 524288，其他模型、模拟及 CC06 最大 262144。无效值按 32768 处理 |
 | `PORT` | 启动环境变量 | `4319` | Web 服务监听端口，端口占用时不会自动换号 |
 | `LOG_LEVEL` | 启动环境变量 | `info` | 支持 `debug`、`info`、`warn`、`error` |
@@ -116,6 +117,8 @@ chmod 600 .env.local
 | 常规 | 4 | 12 / 8 | 3 | 4,096 tokens | 120 秒 |
 | 联网 | 8 | 12 / 5 | 3 | 8,192 tokens | 180 秒，含回答预留 30 秒 |
 | CC06 | 4 | 4 / 2 | 1 | 4,096 tokens | 120 秒 |
+
+普通在线会话的 `POST /api/runs` 可用 `toolSearchFlash` 覆盖默认思考档，取值同上。省略则跟随服务端。`tools` 只传实际授权的工具名，运行时根据可用目录决定是否提供 `tool_search`。每次查找占一次工具额度，Flash 辅助选择每轮最多请求一次，单独计费。通过 `GET /api/status` 的 `toolSearch` 查看限制，详见[工具检索](10-context-memory.md#按需加载工具声明)。
 
 网页开关同时授权检索和按需读正文。HTTP 客户端用 `tools: ["web_search"]` 只取摘要，或用 `tools: ["web_search", "web_fetch"]` 允许向 Exa 提交本轮来源 URL 读取正文。请使用公开检索词，避免在聊天中填写隐私信息。已有 CC06 业务状态或上下文时请新建对话，客服工具和联网检索不能在同一轮启用。
 
