@@ -9,7 +9,9 @@
     <script defer src="/icons.js"></script>
     <script defer src="/markdown.js"></script>
     <script defer src="/runs.js"></script>
+    <script defer src="/providers.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/memory.js"></script>
   </head>
   <body>
     <div id="shade" hidden></div>
@@ -28,6 +30,9 @@
       /></label>
       <div class="sideLabel">历史对话</div>
       <nav id="history" aria-label="历史对话"></nav>
+      <button id="openMemory" class="sideBottom" aria-haspopup="dialog" aria-controls="memoryDialog">
+        <i data-lucide="notebook-text"></i>记忆与上下文
+      </button>
       <button id="openSettings" class="sideBottom" aria-haspopup="dialog" aria-controls="settings">
         <i data-lucide="settings"></i>设置
       </button>
@@ -52,9 +57,12 @@
             <i data-lucide="zap"></i><span id="mode">DeepSeek</span><small id="modeVersion" hidden></small><i data-lucide="chevron-down"></i>
           </button>
           <div id="modeMenu" class="popover" hidden>
-            <span class="menuLabel">选择模型</span>
+            <div class="modelMenuTop"><b>选择模型</b><button id="configureModels"><i data-lucide="settings-2"></i>管理</button></div>
+            <div class="modelOptions">
             <div id="onlineModels"></div>
             <button data-model="mock"><b>模拟模型</b><small>本地规则 · 实际执行所选工具</small></button>
+            </div>
+            <small class="modelPrivacy">切换在线模型会将本对话上下文和启用的记忆发送给所选服务商。</small>
           </div>
         </div>
         <button id="toggleTrace" class="pill" aria-controls="inspector" aria-expanded="false">
@@ -113,13 +121,13 @@
                 <div id="toolList"></div>
                 <div id="cc06Inputs" hidden>
                   <label id="idRow" hidden>测试证件号
-                    <input type="password" id="idNumber" inputmode="numeric" maxlength="16" placeholder="16 位模拟 NIK" autocomplete="off" />
+                    <input type="password" id="idNumber" inputmode="numeric" maxlength="16" placeholder="16 位模拟 NIK" autocomplete="off" disabled />
                   </label>
                   <label id="otpRow" hidden>模拟验证码
-                    <input type="password" id="otp" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="off" />
+                    <input type="password" id="otp" inputmode="numeric" maxlength="6" placeholder="6 位验证码" autocomplete="off" disabled />
                   </label>
                   <label id="backupRow" hidden>备用核验答案
-                    <input type="password" id="backupAnswer" maxlength="500" placeholder="只提交本题答案" autocomplete="off" />
+                    <input type="password" id="backupAnswer" maxlength="500" placeholder="只提交本题答案" autocomplete="off" disabled />
                   </label>
                   <small>凭证仅由本轮后端注入工具，请勿填入聊天正文。</small>
                   <button type="button" id="submitCredential" hidden>提交本次凭证</button>
@@ -163,6 +171,11 @@
         <h2 id="settingsTitle">设置</h2>
         <button class="icon" id="closeSettings" aria-label="关闭设置"><i data-lucide="x"></i></button>
       </header>
+      <nav class="settingsTabs" aria-label="设置类别">
+        <button id="generalTab" aria-pressed="true">常规</button>
+        <button id="providersTab" aria-pressed="false">模型服务</button>
+      </nav>
+      <section id="generalSettings">
       <label>
         <span class="settingIcon"><i data-lucide="globe"></i></span>
         <span>
@@ -180,8 +193,53 @@
         </span>
         <input id="background" type="checkbox" role="switch" checked aria-labelledby="backgroundLabel" aria-describedby="backgroundHelp" />
       </label>
+      <button id="settingsMemory" class="sideBottom"><i data-lucide="notebook-text"></i>管理记忆与上下文<i data-lucide="chevron-right"></i></button>
       <p id="storageInfo" hidden></p>
       <p id="settingsStatus" role="status">自动保存在此浏览器，从下一条消息起生效。</p>
+      </section>
+      <section id="providerSettings" hidden>
+        <p>配置 API Key 后，可在聊天左上角切换模型。密钥以明文保存在本机服务端的私有文件中，工作台不在浏览器中保存密钥。</p>
+        <div id="providerList"></div>
+        <p id="providerFeedback" role="status"></p>
+      </section>
+    </dialog>
+    <dialog id="memoryDialog" aria-labelledby="memoryTitle">
+      <header><h2 id="memoryTitle">记忆与上下文</h2>
+        <button id="closeMemory" class="icon" aria-label="关闭记忆管理"><i data-lucide="x"></i></button>
+      </header>
+      <div class="memoryTabs">
+        <button id="personalTab" aria-pressed="true">个人记忆</button>
+        <button id="contextTab" aria-pressed="false">当前对话</button>
+      </div>
+      <section id="personalPane">
+        <label class="recallToggle"><input id="useMemory" type="checkbox" checked>在普通对话中使用已保存的记忆</label>
+        <p>只保存你确认的内容。同一浏览器的新对话可以复用，匹配的记忆会随问题发给模型。请勿填写密码或隐私信息。</p>
+        <form id="memoryForm">
+          <input id="memoryText" aria-label="记忆内容" required maxlength="280" placeholder="例如，解释代码时先给出 TypeScript 示例" autocomplete="off"/>
+          <div><label><input id="memoryPin" type="checkbox">置顶偏好（最多 2 条）</label>
+            <button id="cancelEdit" type="button" hidden>取消</button>
+            <button id="saveMemory" class="primary">保存记忆</button>
+          </div>
+        </form>
+        <div class="memoryHeading"><strong id="memoryCount">已保存</strong><button id="clearMemories" hidden>清空全部</button></div>
+        <div id="memoryList"></div>
+      </section>
+      <section id="contextPane" hidden>
+        <div id="autoCompactSettings">
+          <label><input type="checkbox" id="autoCompact" checked>长对话自动用模型提炼</label>
+          <p>本浏览器的普通在线对话默认开启。按需调用当前模型提炼，复测后仍超预算时最多追加一次。成功后间隔 4 个完整回合或 5 分钟。可能产生费用，关闭后只用本地摘录。</p>
+        </div>
+        <strong id="contextCount"></strong>
+        <p>提炼至少保留最近两轮。持久化开启时，原文可通过历史工具找回。清除摘要只停止自动引用，删除对话才会移除该会话的归档和索引。</p>
+        <div id="compactActions">
+          <button id="localCompact" class="primary">本地压缩</button>
+          <button id="modelCompact">用模型提炼</button>
+          <button id="clearDigest">清除摘要</button>
+        </div>
+        <p id="compactHint"></p>
+        <div id="summaryText"></div>
+      </section>
+      <p id="memoryStatus" role="status"></p>
     </dialog>
     <dialog id="dialog">
       <div id="dialogText"></div>

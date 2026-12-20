@@ -27,14 +27,17 @@ const drawer = matchMedia("(max-width: 1030px)")
 const storageKey = "beehive.tab.v1"
 const settingsKey = "beehive.settings.v1"
 const cc06Names = new Set()
+const historyNames = new Set()
 const connections = new Map()
+let persistentEnabled = false
 let webTools = []
-const toolSource = name => ["web_search", "web_fetch"].includes(name) ? "exa" : cc06Names.has(name) ? "cc06" : "native"
+const toolSource = name => ["web_search", "web_fetch"].includes(name) ? "exa" :
+  cc06Names.has(name) ? "cc06" : historyNames.has(name) ? "history" : "native"
 let chats = [],
   current = null,
   selected = -1,
   expanded = new Set()
-let models = {}, efforts = {}, model, effort
+let models = {}, efforts = {}, model, effort, configured = new Set()
 let live = true,
   running = null,
   toastTimer,
@@ -130,7 +133,7 @@ function hasBusinessHistory() {
   return turns().some(t => t.mock === !live && t.tools?.some(n => cc06Names.has(n)))
 }
 function menuTools() {
-  return Array.from($("toolList").querySelectorAll("input:checked"), input => input.value)
+  return Array.from($("toolList").querySelectorAll("input:checked:enabled"), input => input.value)
 }
 function webRestriction(names) {
   if (!webTools.length) return "当前服务未提供联网工具。"
@@ -149,17 +152,38 @@ function resetToolInputs(all = false) {
   updateMode()
 }
 function shortVersion(version) {
+  if (version && !version.startsWith("DeepSeek-")) return version.match(/\d{4}-\d\d-\d\d$/)?.[0] ?? ""
   return version?.replace(/^DeepSeek-/, "").replace(/-(Flash|Pro)-/, " · ") ?? ""
 }
 function setModelOptions(status) {
   models = status.models
   efforts = status.efforts
-  if (!Object.hasOwn(models, model)) model = status.defaultModel
   if (!Object.hasOwn(efforts, effort)) effort = status.defaultEffort
-  $("onlineModels").innerHTML = Object.entries(models).map(([id, info]) =>
-    `<button data-model="${esc(id)}"><b>${esc(info.label)}</b><small>${esc(info.version)}</small></button>`).join("")
-  $("effortOptions").innerHTML = Object.entries(efforts).map(([value, label]) =>
-    `<button type="button" data-effort="${esc(value)}"><b>${esc(label)}</b><small>${esc(value)}</small></button>`).join("")
+  if (!Object.hasOwn(models, model)) {
+    const available = status.providers.filter(p => p.configured).map(p => p.id)
+    model = Object.keys(models).find(id => available.includes(models[id].provider)) ?? status.defaultModel
+  }
+  setProviderOptions(status.providers)
+}
+function setProviderOptions(providers) {
+  providerPanel.set(providers)
+  configured = new Set(providers.filter(p => p.configured).map(p => p.id))
+  $("health").textContent = configured.size ? configured.size + " 家模型服务已配置" : "尚未配置密钥"
+  $("healthDot").classList.toggle("ok", configured.size > 0)
+  $("onlineModels").innerHTML = providers.map(p => {
+    if (!p.configured) return `<button data-configure="${p.id}"><b>${esc(p.label)}</b><small>配置密钥 ${icon("ChevronRight")}</small></button>`
+    const items = Object.entries(models).filter(([, m]) => m.provider === p.id)
+    return `<span class="menuLabel">${esc(p.label)}</span>` + items.map(([id, info]) =>
+      `<button data-model="${esc(id)}"><b>${esc(info.label)}</b><small>${esc(info.version)}</small></button>`).join("")
+  }).join("")
+  if (!configured.has(models[model]?.provider) && !running) live = false
+  updateEfforts()
+}
+function updateEfforts() {
+  const supported = models[model]?.efforts || []
+  if (!supported.includes(effort)) effort = supported.includes("low") ? "low" : supported[0]
+  $("effortOptions").innerHTML = supported.map(value =>
+    `<button type="button" data-effort="${value}"><b>${esc(efforts[value])}</b><small>${value}</small></button>`).join("")
 }
 function updateMode() {
   const id = live ? running?.turn.model ?? model : "mock"
@@ -167,9 +191,10 @@ function updateMode() {
   const level = live ? running?.turn.reasoningEffort ?? effort : "none"
   $("modeButton").disabled = !model || Boolean(running)
   $("mode").textContent = live ? info?.label ?? "DeepSeek" : "模拟模型"
-  $("modeVersion").hidden = !info
+  $("modeVersion").hidden = !shortVersion(info?.version)
   $("modeVersion").textContent = shortVersion(info?.version)
-  $("modeButton").title = info ? info.version + " · " + id : "选择模型"
+  $("modeButton").title = info ? info.version + " · " + id +
+    (info.contextWindow && !hasBusinessHistory() ? " · 工作窗口 " + info.contextWindow.toLocaleString() + " tokens" : "") : "选择模型"
   $("think").disabled = !live || !effort || Boolean(running)
   $("think").classList.toggle("enabled", live && level !== "none")
   $("effortLabel").textContent = "思考 · " + (efforts[level] ?? "关闭")
@@ -188,6 +213,11 @@ function updateMode() {
     if (box.disabled) box.checked = false
     box.closest("label").classList.toggle("unavailable", box.disabled)
   }
+  const privateMode = !live || hasBusinessHistory() || menuTools().some(name => cc06Names.has(name))
+  for (const box of $("toolList").querySelectorAll("[data-history]")) {
+    box.disabled = privateMode
+    box.closest("label").classList.toggle("unavailable", privateMode)
+  }
   const names = menuTools()
   const notice = $("webSearch").checked ? webRestriction(names) : ""
   $("webNotice").textContent = notice
@@ -202,9 +232,10 @@ function updateMode() {
   $("startBackup").textContent = view?.phase === "fallback" ? "开始备用核验" : "收不到短信，开始备用核验"
   $("approveHandoff").hidden = !names.includes("request_human_handoff") || !live
   $("cc06Inputs").hidden = ["submitCredential", "approveSms", "startBackup", "approveHandoff"].every(k => $(k).hidden)
-  if ($("backupRow").hidden) $("backupAnswer").value = ""
-  if ($("idRow").hidden) $("idNumber").value = ""
-  if ($("otpRow").hidden) $("otp").value = ""
+  for (const input of $("cc06Inputs").querySelectorAll("input")) {
+    input.disabled = input.closest("label").hidden
+    if (input.disabled) input.value = ""
+  }
 }
 function updateShade() {
   $("shade").hidden = !(
@@ -373,6 +404,7 @@ function renderTurn(t, i) {
       `<button type="button" data-choice="${index}">${icon("ReceiptText")}<span>${esc(c.label)}</span>${icon("ChevronRight")}</button>`).join("")
     lines.push(`<div class="sopPanel"><strong>CC06</strong> ${esc(sop06.hint)}${buttons}</div>`)
   }
+  if (t.answer && last?.kind !== "model") lines.push('<div class="markdown">' + md.render(t.answer) + "</div>")
   if (t.error) lines.push(`<div class="failure">${esc(t.error)}</div>`)
   node.innerHTML = `<div class="ask">${esc(t.question)}</div>
     <div class="bot"><img src="/bee.svg" alt="">BeeHive <small>${esc(turnModel(t))}</small></div>
@@ -407,6 +439,11 @@ function block(k, v) {
   return `<div class="dataLabel">${k}<button data-code title="复制" aria-label="复制${k}">${icon("Copy")}</button></div><pre>${esc(v)}</pre>`
 }
 const rejectedReasons = {
+  MODEL_LENGTH: "达到生成上限", MODEL_STREAM_SIZE_LIMIT: "流累计传输超限",
+  MODEL_STREAM_LINE_LIMIT: "流单行过大", MODEL_STREAM_EVENT_LIMIT: "单个事件过大",
+  MODEL_PAYLOAD_LIMIT: "有效内容超限", MODEL_TOOL_ARGS_LIMIT: "工具参数超限",
+  STREAM_INTERRUPTED: "响应中断", MODEL_STREAM_IDLE: "没有事件或心跳", MODEL_STREAM_STALLED: "生成停滞",
+  MODEL_HEADER_TIMEOUT: "等待响应头超时", MODEL_TIMEOUT: "模型超时", RESEARCH_TIMEOUT: "检索时间用尽",
   source_cap: "来源已满", fetch_cap: "请求的正文页数超出额度", batch_cap: "本步调用过多",
   turn_call_cap: "超出本轮剩余调用额度", protocol_batch_cap: "超出协议批次上限",
   empty_text: "回答为空", markup_in_text: "正文含工具标记", markup_in_reasoning: "思考中含工具标记",
@@ -414,7 +451,7 @@ const rejectedReasons = {
 }
 const recoveryActions = {
   correct_request: "调整检索请求", finalize: "结束检索并作答", regenerate: "重新生成回答",
-  fallback: "保留来源", fail: "结束本轮",
+  retry: "等待后重试模型请求", fallback: "保留来源", fail: "结束本轮", compact: "压缩上下文后重试",
 }
 function renderEvent(e, i, t) {
   const tool = e.kind === "tool"
@@ -427,7 +464,8 @@ function renderEvent(e, i, t) {
   let sub
   if (tool) {
     const outcome = e.reused ? "复用本轮结果" : e.error ? (e.started ? "调用失败" : "未执行") : incomplete ? (active ? "调用中" : "未完成") : "调用成功"
-    sub = (e.source === "cc06" ? "MCP · CC06" : e.source === "exa" ? "MCP · Exa" : "本地工具") + " · " + outcome + (e.retries ? " · 重试 " + e.retries + " 次" : "")
+    sub = (e.source === "cc06" ? "MCP · CC06" : e.source === "exa" ? "MCP · Exa" :
+      e.source === "history" ? "历史查询" : "本地工具") + " · " + outcome + (e.retries ? " · 重试 " + e.retries + " 次" : "")
     detail += line("调用 ID", e.callId)
     if (e.args) detail += block("输入参数", JSON.stringify(e.args, null, 2))
     if (e.error) detail += line("错误码", e.error.code) + line("反馈给模型", e.error.message)
@@ -441,7 +479,7 @@ function renderEvent(e, i, t) {
   } else {
     const usage = e.usage
     sub =
-      e.action === "rejected" ? [rejectedReasons[e.reason] || e.code, recoveryActions[e.nextAction]].filter(Boolean).join(" · ") :
+      e.action === "rejected" ? [rejectedReasons[e.reason] || rejectedReasons[e.code] || e.code, recoveryActions[e.nextAction]].filter(Boolean).join(" · ") :
       e.action === "answer"
         ? "生成最终回答"
         : e.action === "tool_calls"
@@ -456,11 +494,40 @@ function renderEvent(e, i, t) {
     detail +=
       line("模型", t.mock ? "本地规则" : t.model ?? "deepseek-flash") +
       (t.modelVersion ? line("版本", t.modelVersion) : "") +
-      (t.reasoningEffort ? line("思考强度", e.plainTextRepair ? "关闭（纯文本补答）" : efforts[t.reasoningEffort] ?? t.reasoningEffort) : "") +
+      (t.reasoningEffort ? line("思考强度", e.plainTextRepair ? (efforts[models[t.model]?.efforts[0]] ?? "关闭") + "（纯文本补答）" : efforts[t.reasoningEffort] ?? t.reasoningEffort) : "") +
       line("阶段", ({ normal: "可调用工具", correct: "调整检索请求", final: "仅回答", repair: "关闭工具后补答" })[e.phase] || "常规") +
       line("输入消息", e.messages + " 条") +
       line("可用工具", e.tools.join(", ") || "无") +
       line("结束原因", e.finishReason || e.action || duration)
+    if (e.stream) {
+      const stream = e.stream
+      detail += line("流式传输", stream.bytes.toLocaleString() + " 字节 · " + stream.frames.toLocaleString() + " 帧") +
+        line("正文 / 推理 / 工具", [stream.textBytes, stream.reasoningBytes, stream.toolBytes].map(n => n.toLocaleString()).join(" / ") + " 字节") +
+        line("首个增量", stream.firstDeltaMs == null ? "未收到" : time(stream.firstDeltaMs)) +
+        line("最长无进展间隔", time(stream.maxGapMs))
+    }
+    if (e.context) {
+      const c = e.context
+      detail += line("预估输入", c.estimated.toLocaleString() + " / " + c.budget.toLocaleString() + " tokens") +
+        line("计量方式", c.meter === "usage" ? "上一请求用量校准 · +" + (c.adjustment || 0).toLocaleString() + " tokens" : "本地估算") +
+        line("工作窗口", c.window.toLocaleString() + " tokens") +
+        line("输出预留", (c.reserve ?? c.output).toLocaleString() + " tokens") +
+        line("单次生成上限", c.output.toLocaleString() + " tokens") +
+        (c.headroom != null ? line("安全余量", c.headroom.toLocaleString() + " tokens") : "") +
+        (c.keep != null ? line("近期保留目标", c.keep.toLocaleString() + " tokens") : "") +
+        line("历史摘要", c.archived + " 轮已存档 · 本步压缩 " + c.condensed + " 轮") +
+        line("工具结果剪枝", c.pruned + " 条") + line("个人记忆", "召回 " + c.recalled + " 条")
+      if (c.before > c.estimated) detail += line("预计节省", (c.before - c.estimated).toLocaleString() + " tokens")
+      if (c.overflow) detail += line("上下文溢出", "已收紧预算")
+      if (c.auto) {
+        const usage = c.auto.usage
+        const reason = { timeout: "剩余时间不足", error: "提炼失败", no_savings: "未减少输入" }[c.auto.stopped]
+        detail += line("自动提炼", (c.auto.outcome === "model" ? c.auto.turns + " 轮" : "已使用本地策略") +
+          " · " + (c.auto.attempts || 1) + " 次" + (c.auto.trigger === "storage" ? " · 接近工作历史上限" : "") +
+          (reason ? " · " + reason : "") +
+          " · " + time(c.auto.ms) + (usage ? " · " + (usage.input + usage.output) + " tokens" : ""))
+      }
+    }
     if (e.action === "rejected") {
       detail += line("拒绝原因", [e.code, e.reason].filter(Boolean).join(" / "))
       if (e.requestedCalls != null) detail += line("请求 / 本步额度", e.requestedCalls + " / " + e.batchCapacity + " 次")
@@ -495,10 +562,13 @@ function renderTrace() {
   const models = t.events.filter((e) => e.kind === "model")
   const executions = t.events.filter(e => e.kind === "tool" && e.started !== false).length
   const issues = t.events.filter(e => e.error).length
-  const tokens = models.reduce((sum, e) => sum + (e.usage?.input || 0) + (e.usage?.output || 0), 0)
+  const tokens = models.reduce((sum, e) => sum + (e.usage?.input || 0) + (e.usage?.output || 0)
+    + (e.context?.auto?.usage?.input || 0) + (e.context?.auto?.usage?.output || 0), 0)
+  const context = models[models.length - 1]?.context
   const complete = t.status === "done"
   const meta = t.metrics
   const degraded = t.outcome === "degraded"
+  const partialUsage = !t.mock && t.status !== "working" && (meta ? !meta.usageComplete : models.some(e => !e.usage))
   const oldTop = $("trace").scrollTop
   $("trace").innerHTML = `<div class="traceNav">
     <button class="icon" aria-label="上一轮" data-select="-1" ${selected === 0 ? "disabled" : ""}>${icon("ChevronLeft")}</button>
@@ -511,8 +581,15 @@ function renderTrace() {
     <div class="metrics">
       <div><small>总耗时</small><b id="duration">${esc(time(t.ms))}</b></div>
       <div><small>工具调用</small><b>${executions} 次</b></div>
-      <div><small>Tokens</small><b>${tokens || "—"}</b></div>
+      <div><small>${partialUsage ? "已知 Tokens" : "Tokens"}</small><b>${tokens || "—"}</b></div>
     </div>
+    ${partialUsage ? '<div class="toolWarning">用量不完整，合计仅含已上报的步骤。</div>' : ""}
+    ${t.checkpointSkipped ? '<div class="toolWarning">检查点过大，本批无法在重启后续答。</div>' : ""}
+    ${context ? `<div class="contextMeter">
+      <div><span>本步上下文估算</span><span>${context.estimated.toLocaleString()} / ${context.budget.toLocaleString()}</span></div>
+      <meter aria-label="本步输入占压缩阈值" value="${Number(context.estimated)}" max="${Number(context.budget)}"></meter>
+      <small>压缩 ${context.archived + context.condensed} 轮 · 剪枝 ${context.pruned} 条 · 记忆 ${context.recalled} 条</small>
+    </div>` : ""}
     ${meta?.profile === "web" ? line("检索 / 读正文", meta.searches + " / " + meta.fetches + " 次") +
       line("去重后来源", meta.sources + " 条 · " + meta.clippedSnippets + " 条摘要已裁剪") +
       (meta.clippedPages ? line("正文已裁剪", meta.clippedPages + " 页") : "") : ""}
@@ -531,6 +608,9 @@ function receive(t, data) {
   const last = t.events[t.events.length - 1]
   t.ms = data.offset ?? t.ms
   switch (data.type) {
+    case "checkpoint_skipped":
+      t.checkpointSkipped = true
+      break
     case "run_recovered":
       t.recovered = true
       if (last?.kind === "model" && !last.action) {
@@ -544,6 +624,7 @@ function receive(t, data) {
         step: data.step,
         offset: data.offset,
         phase: data.phase,
+        context: data.context,
         plainTextRepair: data.plainTextRepair,
         messages: data.messages,
         tools: data.tools,
@@ -552,13 +633,16 @@ function receive(t, data) {
       })
       break
     case "delta":
-      last[data.field] += data.value
+      if (last?.kind !== "model" || last.action || (data.attemptId != null && data.attemptId !== last.step)) break
+      if (data.field === "reasoning" && last.reasoning.length > 32768) break
+      if (data.field === "text" || data.field === "reasoning") last[data.field] += data.value
+      if (last.reasoning.length > 32768) last.reasoning = last.reasoning.slice(0, 32768) + "…（仅展示部分思考过程）"
       break
     case "usage":
       last.usage = data
       break
     case "model_end":
-      Object.assign(last, { ms: data.ms, action: data.action, count: data.count, code: data.code,
+      Object.assign(last, { stream: data.stream, ms: data.ms, action: data.action, count: data.count, code: data.code,
         reason: data.reason, nextAction: data.nextAction, finishReason: data.finishReason,
         requestedCalls: data.requestedCalls, batchCapacity: data.batchCapacity, remainingSources: data.remainingSources,
         requestedFetches: data.requestedFetches, remainingFetches: data.remainingFetches })
@@ -614,11 +698,12 @@ function receive(t, data) {
         if (index >= 0) Object.assign(event, { value: searches.splice(index, 1)[0].value, collected: true })
       }
       t.answer = data.messages[data.messages.length - 1].text
-      last.text = t.answer
+      if (last?.kind === "model") last.text = t.answer
       t.status = "done"
       break
     case "cancelled":
     case "error":
+      if (last?.kind === "model" && !last.action) last.text = last.reasoning = ""
       t.status = data.type === "cancelled" ? "stopped" : "failed"
       t.error = data.message
       break
@@ -631,22 +716,21 @@ function toolEvent(turn, data) {
   return event
 }
 
-async function submit(question, control = {}) {
+async function submit(question, { tool, ...input } = {}) {
   question = question.trim()
   if (!question || running) return
-  if (live && (!models[model] || !efforts[effort])) return toast("模型配置尚未加载，请检查服务连接")
-  const idNumber = $("idNumber").value || undefined
-  const otp = $("otp").value || undefined
-  const backupAnswer = $("backupAnswer").value || undefined
-  if (sop06?.phase === "backup" && !backupAnswer) return toast("请在工具面板提交本题答案")
-  if (control.tool && !selectedTools().includes(control.tool)) return toast("请先在工具面板启用 " + control.tool)
-  if ([idNumber, otp, backupAnswer].filter(Boolean).length > 1 || ((control.approvedAction || control.smsUnavailable) && (otp || backupAnswer))) {
-    return toast("每轮只能提交一项客服操作，请先清空其他凭证")
+  const command = question.match(/^\/(memory|remember|compact)(?:\s+([\s\S]*))?$/i)
+  if (command) {
+    const name = command[1].toLowerCase()
+    memoryPanel.open(name, name === "remember" ? command[2] : undefined)
+    autoSize("")
+    return
   }
+  if (live && (!models[model] || !efforts[effort])) return toast("模型配置尚未加载，请检查服务连接")
+  if (live && !configured.has(models[model].provider)) return providerPanel.open(true, models[model].provider)
+  if (sop06?.phase === "backup" && !input.backupAnswer) return toast("请在工具面板提交本题答案")
+  if (tool && !selectedTools().includes(tool)) return toast("请先在工具面板启用 " + tool)
   stateVersion++
-  if (backupAnswer) question = "提交备用核验答案"
-  else if (otp) question = "提交模拟验证码"
-  else if (idNumber) question = "识别测试客户"
   closeMenus()
   closeNav()
   if (!current) current = { id: crypto.randomUUID(), title: question.slice(0, 64), turns: [] }
@@ -664,7 +748,7 @@ async function submit(question, control = {}) {
     mock: !live,
     thinking: live && effort !== "none",
     ...(live ? { model, modelVersion: models[model].version, reasoningEffort: effort } : {}),
-    tools: control.tool ? [control.tool] : selectedTools(),
+    tools: tool ? [tool] : selectedTools(),
   }
   // 一次性客服凭据只用于首次提交。恢复只查询原来的执行，不能重发操作。
   resetToolInputs()
@@ -676,8 +760,7 @@ async function submit(question, control = {}) {
   renderChat()
   selectTrace(turns().length - 1)
   showTrace(!drawer.matches && (tracePreference ?? true))
-  watch(current, t, { idNumber, otp, backupAnswer, approvedAction: control.approvedAction,
-    transactionChoice: control.transactionChoice, smsUnavailable: control.smsUnavailable })
+  watch(current, t, input)
 }
 
 async function watch(chat, t, input) {
@@ -685,6 +768,7 @@ async function watch(chat, t, input) {
   const i = chat.turns.indexOf(t)
   t.status = "working"
   delete t.error
+  delete t.checkpointSkipped
   let redraw
   const visible = () => current === chat && running === connection && chat.turns[i] === t
   const connection = runClient.connect(chat, t, {
@@ -777,10 +861,10 @@ $("log").onscroll = (e) => {
 $("think").onclick = () => toggleMenu("think", "effortMenu")
 $("openSettings").onclick = () => {
   updateMode()
-  $("settings").showModal()
+  providerPanel.open()
 }
 $("closeSettings").onclick = () => $("settings").close()
-$("settings").onchange = () => {
+$("generalSettings").onchange = () => {
   saveSettings()
   updateMode()
 }
@@ -790,17 +874,36 @@ window.addEventListener("storage", e => {
   updateMode()
 })
 $("toolList").onchange = updateMode
+$("cc06Inputs").onkeydown = e => {
+  // 凭证框与聊天框共用表单，避免按回车时误发聊天草稿。
+  if (e.key === "Enter" && e.target.tagName === "INPUT" && !e.isComposing) e.preventDefault()
+}
 $("submitCredential").onclick = () => {
-  const tool = !$("idRow").hidden ? "identify_customer" : !$("otpRow").hidden ? "verify_otp" : "backup_verification"
-  if (!$("idNumber").value && !$("otp").value && !$("backupAnswer").value.trim()) return toast("请先填写本次凭证")
-  submit("提交本次凭证", { tool })
+  // 只有显式提交才读取当前核验项。隐藏字段可能被自动填充，不能用字段值推断操作。
+  if ($("toolMenu").hidden || $("submitCredential").hidden) return
+  if (!$("idRow").hidden) {
+    const idNumber = $("idNumber").value
+    if (!/^\d{16}$/.test(idNumber)) return toast("请输入 16 位模拟证件号")
+    submit("识别测试客户", { tool: "identify_customer", idNumber })
+  } else if (!$("otpRow").hidden) {
+    const otp = $("otp").value
+    if (!/^\d{6}$/.test(otp)) return toast("请输入 6 位模拟验证码")
+    submit("提交模拟验证码", { tool: "verify_otp", otp })
+  } else if (!$("backupRow").hidden) {
+    const backupAnswer = $("backupAnswer").value
+    if (!backupAnswer.trim()) return toast("请先填写备用核验答案")
+    submit("提交备用核验答案", { tool: "backup_verification", backupAnswer })
+  }
 }
 $("approveSms").onclick = () => submit("发送模拟验证码", { tool: "send_otp", approvedAction: "send_otp" })
 $("startBackup").onclick = () => submit("开始备用核验", { tool: "backup_verification", smsUnavailable: true })
 $("approveHandoff").onclick = () => submit("我确认申请转人工处理本次业务。", {
   tool: "request_human_handoff", approvedAction: "request_human_handoff",
 })
-$("modeButton").onclick = () => toggleMenu("modeButton", "modeMenu")
+$("modeButton").onclick = () => {
+  toggleMenu("modeButton", "modeMenu")
+  if (!$("modeMenu").hidden) $("modeMenu").querySelector(".selected")?.scrollIntoView({ block: "nearest" })
+}
 $("toolButton").onclick = () => toggleMenu("toolButton", "toolMenu")
 $("newChat").onclick = () => goTo(null)
 $("hideNav").onclick = () => (narrow.matches ? closeNav() : document.body.classList.add("collapsed"))
@@ -819,11 +922,12 @@ drawer.onchange = () => showTrace(!drawer.matches && !!current && tracePreferenc
 narrow.onchange = closeNav
 $("help").onclick = () =>
   dialog("使用指南", [
-    "左上角选择 DeepSeek Flash 或 Pro，切换时沿用在线对话。输入框内可以选择思考强度。模拟模型不会请求 DeepSeek，启用 CC06 后仍会调用本机服务。请只使用合成数据。",
+    "在设置的「模型服务」中配置密钥，左上角选择模型。输入框内可以选择当前模型支持的思考强度。模拟模型不会请求在线模型，启用 CC06 后仍会调用本机服务。请只使用合成数据。",
     "试试「洛杉矶和纽约现在几点？」或「2026/01/15 是星期几？」。在模拟模式下，展开「执行轨迹」可查看同一步的两次查询，或日期格式修正过程。",
-    "对话记录和访问凭证保存在当前标签页。服务端为每个模型模式保留最近的完整轮次，最多 12 轮、120 条消息。在线模式会将上下文发送至 DeepSeek。",
+    "对话记录和访问凭证保存在当前标签页。服务端普通在线会话最多保留 128 轮、512 条消息、约 120 万字符，模拟和客服会话最多 12 轮。切换在线模型后，按所选模型的预算发送对话上下文、工具结果和召回的记忆。",
     "在侧栏「设置」中管理联网搜索和后台运行，两项默认开启。联网搜索会向 Exa 发送检索词和网页链接。客服对话自动暂停联网。模拟模型可用「搜索」加公开关键词进行检索。",
     "后台运行允许切换对话或刷新页面，停止按钮会主动取消任务。恢复时只使用已完整保存的工具结果。缺少回执时，请先核对执行轨迹。",
+    "在「记忆与上下文」里保存跨会话偏好，输入 /memory 可直接打开。输入 /compact 管理本对话摘要。客服会话不使用个人记忆。",
     "按 ⌘ / Ctrl + K 新建对话，Enter 发送，Shift + Enter 换行。",
   ])
 $("cancel").onclick = () => $("dialog").close()
@@ -848,7 +952,10 @@ document.addEventListener("click", (e) => {
     const wasLive = live
     if (d.model) {
       live = d.model !== "mock"
-      if (live) model = d.model
+      if (live) {
+        model = d.model
+        updateEfforts()
+      }
     }
     if (d.effort) effort = d.effort
     if (wasLive !== live) {
@@ -907,6 +1014,7 @@ document.addEventListener("click", (e) => {
   }
 })
 
+providerPanel.init()
 loadSettings()
 restore()
 goTo(current)
@@ -919,24 +1027,25 @@ fetch("/api/status")
   .then((r) => r.json())
   .then((status) => {
     setModelOptions(status)
+    persistentEnabled = !!status.persistent
     $("storageInfo").hidden = false
     $("storageInfo").textContent = status.persistent
       ? "普通会话与工具结果在本机保存 7 天（按最后访问计）。保留当前标签页，重启后可继续对话。启用客服工具后，该会话改为仅内存保存。"
       : "当前仅在内存中保存会话，服务重启后上下文将失效。"
     const row = tool => `
       <label><span><b>${esc(tool.name)}</b><small>${esc(tool.description)}</small></span>
-        <input type="checkbox" value="${esc(tool.name)}" ${tool.source === "cc06" ? "data-cc06" : "checked"}>
+        <input type="checkbox" value="${esc(tool.name)}" ${tool.source === "cc06" ? "data-cc06" : tool.source === "history" ? "data-history checked" : "checked"}>
       </label>`
     const cc06 = status.tools.filter(t => t.source === "cc06")
+    const historyTools = status.tools.filter(t => t.source === "history")
+    historyTools.forEach(tool => historyNames.add(tool.name))
     cc06.forEach(tool => cc06Names.add(tool.name))
     webTools = status.tools.filter(t => t.source === "exa" && ["web_search", "web_fetch"].includes(t.name)).map(t => t.name)
     if (!webTools.includes("web_search")) webTools = []
     $("toolList").innerHTML = status.tools.filter(t => t.source === "native").map(row).join("") +
+      (historyTools.length ? '<span class="menuLabel">历史查询 · 只读<small>可检索本标签页已授权的普通在线对话。命中内容会发送给当前模型。</small></span>' + historyTools.map(row).join("") : "") +
       (cc06.length ? `<span class="menuLabel cc06Header">BumbleBee · CC06（${cc06.length}）<small>仅限模拟客户。灰色工具在当前阶段不可用，转人工仅支持在线模式。</small></span>` + cc06.map(row).join("") :
         status.cc06Unavailable ? '<span class="menuLabel cc06Header">CC06 连接失败，请检查 Hub 后重启 BeeHive。</span>' : "")
-    $("health").textContent = status.online ? "服务已连接" : "尚未配置密钥"
-    $("healthDot").classList.toggle("ok", status.online)
-    if (!status.online && !running) live = false
     refreshSop06()
     renderChat()
     renderTrace()

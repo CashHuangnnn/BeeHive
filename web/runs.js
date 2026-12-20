@@ -6,9 +6,16 @@ const runClient = (() => {
   const session = (chat, mock) => chat?.sessions?.[key(mock)]
 
   async function post(path, auth, data = {}, signal) {
+    const memory = path === "/api/runs" ? memoryPanel.header() : undefined
+    const history = path === "/api/runs" && data.tools?.some(name => historyNames.has(name))
+      ? chats.filter(chat => !chat.turns?.some(t => !t.mock && t.tools?.some(name => cc06Names.has(name))))
+        .map(chat => session(chat, false)).filter(item => item && item.sessionId !== auth.sessionId)
+        .slice(0, 63).map(item => item.sessionId + "." + item.token).join(",") : ""
     const response = await fetch(path, {
       method: "POST", signal, redirect: "error",
       headers: { "Content-Type": "application/json", "X-BeeHive": "chat",
+        ...(memory && { "X-BeeHive-Memory": memory }),
+        ...(history && { "X-BeeHive-History": history }),
         ...(auth && { Authorization: "Bearer " + auth.token }) },
       body: JSON.stringify({ ...data, sessionId: auth?.sessionId }),
     })
@@ -21,12 +28,20 @@ const runClient = (() => {
 
   async function read(response, consume) {
     const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let pending = ""
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    // 只缓存尚未闭合的一行。断流从浏览器原有的快照路径恢复，不能重新提交用户问题。
+    let rowBytes = 0, pending = ""
     try {
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          if (pending || decoder.decode()) throw new Error("执行流在事件中途断开")
+          break
+        }
+        for (const byte of value) {
+          if (byte === 10) rowBytes = 0
+          else if (++rowBytes > 4_000_000) throw new Error("执行事件超过浏览器单行容量")
+        }
         const lines = (pending + decoder.decode(value, { stream: true })).split("\n")
         pending = lines.pop()
         for (const line of lines) if (line.trim()) consume(JSON.parse(line))
@@ -108,6 +123,7 @@ const runClient = (() => {
           if (submitting) {
             response = await post("/api/runs", auth, { ...input, mode: turn.mode, messageId: turn.messageId,
               question: turn.question, tools: turn.tools, thinking: turn.thinking,
+              ...(!turn.mock && { autoCompact: memoryPanel.autoCompact() }),
               model: turn.model, reasoningEffort: turn.reasoningEffort }, signal)
             turn.traceId = response.headers.get("X-Trace-Id")
           } else {
@@ -152,5 +168,9 @@ const runClient = (() => {
     return (await post("/api/cc06/state", auth)).json()
   }
 
-  return { session, connect, remove, state }
+  async function context(auth, action, model, signal) {
+    return (await post("/api/sessions/context", auth, { action, model }, signal)).json()
+  }
+
+  return { session, connect, remove, state, context }
 })()

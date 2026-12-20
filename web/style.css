@@ -255,7 +255,7 @@ textarea::placeholder {
   font-size: 13px;
   color: #62655f;
 }
-#openSettings { margin-top: 8px; }
+#openMemory { margin-top: 8px; }
 #help { margin-bottom: 12px; }
 .local {
   border-top: 1px solid #e0dbd0;
@@ -1228,7 +1228,8 @@ dialog::backdrop,
   backdrop-filter: blur(2px);
 }
 #settings {
-  width: min(448px, 92vw);
+  width: min(492px, 94vw);
+  max-height: 89dvh;
   padding: 0 clamp(18px, 5vw, 26px);
 }
 #settings header {
@@ -1238,7 +1239,7 @@ dialog::backdrop,
   margin: 18px -5px 3px 0;
 }
 #settings h2 { font-size: 19px; }
-#settings label {
+#generalSettings label {
   display: grid;
   grid-template-columns: 34px 1fr 42px;
   gap: 12px;
@@ -1246,7 +1247,7 @@ dialog::backdrop,
   padding: 19px 0;
   cursor: pointer;
 }
-#settings label + label, #settingsStatus { border-top: 1px solid var(--line); }
+#generalSettings label + label, #settingsStatus { border-top: 1px solid var(--line); }
 .settingIcon {
   display: grid;
   place-items: center;
@@ -1281,7 +1282,7 @@ dialog::backdrop,
 }
 #settings input:checked { background: #f5b820; }
 #settings input:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
-#settings input::before {
+#settings input[role="switch"]::before {
   content: "";
   display: block;
   width: 18px;
@@ -1546,3 +1547,95 @@ dialog::backdrop,
 .sopPanel button span { flex: 1; overflow-wrap: anywhere; }
 .sopPanel button:hover, #cc06Inputs button:hover { background: #ffedba; }
 .sopPanel button svg { width: 16px; flex: none; }
+
+/* 会话摘要和个人记忆共享管理入口，独立作用域。 */
+#settingsMemory { width: 100%; border-top: 1px solid var(--line); padding: 14px 2px; font-size: 14px; }
+#settingsMemory svg:last-child { margin-left: auto; }
+#memoryDialog { width: min(536px, 94vw); max-height: 86dvh; padding: 22px clamp(16px, 4vw, 26px); }
+#memoryDialog header, .memoryHeading, #memoryForm > div, #compactActions, .memoryItem {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+}
+#memoryDialog h2 { font-size: 19px; }
+#memoryDialog p { font-size: 13px; color: #716d67; line-height: 1.7; margin: 9px 0; }
+.memoryTabs, .settingsTabs { display: flex; background: #f4f2ed; border-radius: 10px; padding: 4px; margin: 16px 0 18px; }
+.memoryTabs button, .settingsTabs button { flex: 1; border-radius: 7px; padding: 6px; color: #757069; }
+.memoryTabs [aria-pressed="true"], .settingsTabs [aria-pressed="true"] { color: var(--ink); background: white; box-shadow: 0 1px 4px #3b322520; font-weight: 600; }
+#memoryDialog label { display: flex; align-items: center; gap: 7px; }
+#memoryDialog input[type=checkbox] { accent-color: #df9f12; width: 16px; height: 16px; margin: 0; }
+#memoryForm { padding: 12px; border-radius: 12px; border: 1px solid var(--line); margin: 16px 0 20px; }
+#memoryForm:focus-within { border-color: #d2b675; }
+#memoryText { width: 100%; padding: 2px 1px 11px; }
+#memoryForm > div { font-size: 12px; flex-wrap: wrap; }
+#memoryForm label { margin-right: auto; }
+#memoryDialog .primary, #compactActions button, #cancelEdit { padding: 7px 11px; font-size: 13px; border-radius: 8px; background: var(--tint); }
+#memoryDialog .primary { background: var(--yellow); font-weight: 600; }
+#memoryDialog .primary:hover { background: #ffbf24; }
+#compactActions { justify-content: flex-start; flex-wrap: wrap; margin: 16px 0; }
+#memoryDialog[aria-busy=true] section button { pointer-events: none; opacity: .55; }
+#clearMemories, #compactActions #clearDigest { font-size: 12px; color: #a24730; }
+.memoryItem { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.memoryItem span { margin-right: auto; overflow-wrap: anywhere; }
+.memoryItem small { color: var(--amber); font-size: 11px; padding: 2px 5px; background: var(--gold); border-radius: 4px; margin-right: 8px; }
+.memoryItem svg.lucide { width: 16px; }
+#memoryDialog #memoryStatus { color: var(--amber); margin-bottom: 0; }
+#summaryText { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 34dvh; overflow: auto; font-size: 13px; }
+#summaryText:not(:empty) { padding: 13px; border-radius: 10px; background: var(--tint); }
+.contextMeter { padding: 0 0 12px; font-size: 12px; color: #65615a; }
+.contextMeter > div { display: flex; justify-content: space-between; }
+.contextMeter meter { width: 100%; height: 10px; display: block; margin: 2px 0 3px; }
+.contextMeter meter::-webkit-meter-bar { background: #ece9e1; border: 0; }
+.contextMeter meter::-webkit-meter-optimum-value { background: #dca333; }
+.contextMeter small { color: #75716a; font-size: 11px; }
+
+/* 模型服务配置和聊天模型菜单 */
+#settings .settingsTabs { margin-bottom: 8px; }
+#providerSettings { padding-bottom: 16px; }
+#providerSettings p { font-size: 13px; line-height: 1.65; color: #716c64; margin: 12px 0; }
+.providerCard { border: 1px solid var(--line); border-radius: 13px; margin: 9px 0; overflow: hidden; }
+.providerCard:has([aria-expanded=true]) { border-color: #dfbf7d; }
+.providerRow { display: flex; justify-content: start; gap: 11px; text-align: left; padding: 12px; width: 100%; }
+.providerRow b { font-size: 14px; font-weight: 600; }
+.providerRow .providerBadge { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; font-weight: 700; }
+.providerBadge.deepseek { background: #eaf1ff; color: #375ac9; }
+.providerBadge.openai { background: #e1f5eb; color: #217258; }
+.providerBadge.kimi { background: #edebff; color: #5646bf; }
+.providerBadge.minimax { background: #fee8e1; color: #b14d41; }
+#settings .providerRow small { margin-top: 1px; font-size: 11px; color: #87847d; }
+.providerState { margin-left: auto; color: #89857f; font-size: 12px; }
+.providerState.ready { color: #287458; font-weight: 550; }
+.providerRow svg.lucide { width: 16px; color: #959085; }
+#keyForm { margin: 0 13px; padding: 13px 0; border-top: 1px solid var(--line); }
+.keyFields { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 11px; align-items: center; font-size: 13px; }
+#keyForm input, #keyForm select { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px; font-size: 13px; color: var(--ink); background: white; }
+#keyForm select:disabled { background: var(--tint); opacity: 1; color: #77736d; }
+#settings #keyForm small { font-size: 12px; margin-top: 9px; line-height: 1.6; }
+.keyActions, .providerTest { display: flex; gap: 10px; align-items: center; margin-top: 12px; font-size: 13px; }
+#keyForm button { padding: 8px 12px; border-radius: 8px; font-weight: 550; }
+#saveKey { margin-left: auto; background: var(--yellow); }
+#removeKey { color: #a64632; }
+.providerTest { padding-top: 12px; border-top: 1px solid var(--line); }
+#probeModel { flex: 1; }
+#testKey { background: var(--gold); color: #825817; }
+#providerSettings #providerFeedback { color: #307556; }
+#providerSettings #providerFeedback.problem { color: #a64632; }
+#providerFeedback:empty { display: none; }
+#modeMenu { display: flex; flex-direction: column; max-height: min(560px, 75dvh); width: min(294px, 90vw); }
+.modelOptions { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 10px; }
+.modelMenuTop { display: flex; padding: 5px 8px 9px 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+#modeMenu #configureModels, #modeMenu [data-configure] { flex-direction: row; align-items: center; justify-content: space-between; padding-right: 12px; }
+#modeMenu #configureModels { font-size: 12px; gap: 5px; padding: 5px 7px; color: var(--amber); width: auto; }
+#configureModels svg.lucide, #modeMenu [data-configure] svg.lucide { width: 14px; height: 14px; }
+#modeMenu [data-configure] small { display: flex; align-items: center; gap: 4px; }
+#modeMenu .menuLabel { display: block; margin-top: 12px; color: #88847b; font-size: 12px; }
+#modeMenu [data-model] { gap: 1px; padding-block: 7px; }
+.modelPrivacy { border-top: 1px solid var(--line); margin: 6px 9px 0; padding: 9px 3px 5px; line-height: 1.5; }
+#main > .top .control { min-width: 0; }
+#modeButton { max-width: 100%; }
+#mode { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 460px) {
+  .providerRow { gap: 8px; padding: 10px; }
+  #keyForm { margin: 0 10px; }
+  .keyFields { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  #providerKey { margin-bottom: 3px; }
+  #keyForm select { padding-left: 5px; }
+}
