@@ -124,7 +124,7 @@ const runClient = (() => {
             response = await post("/api/runs", auth, { ...input, mode: turn.mode, messageId: turn.messageId,
               question: turn.question, tools: turn.tools, thinking: turn.thinking,
               ...(!turn.mock && { autoCompact: memoryPanel.autoCompact() }),
-              model: turn.model, reasoningEffort: turn.reasoningEffort }, signal)
+              model: turn.model, reasoningEffort: turn.reasoningEffort, toolSearchFlash: turn.toolSearchFlash }, signal)
             turn.traceId = response.headers.get("X-Trace-Id")
           } else {
             const snapshot = await (await post("/api/runs/snapshot", auth, ids(), signal)).json()

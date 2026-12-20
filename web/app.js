@@ -31,6 +31,7 @@ const historyNames = new Set()
 const connections = new Map()
 let persistentEnabled = false
 let webTools = []
+let searchDefault = "none"
 const toolSource = name => ["web_search", "web_fetch"].includes(name) ? "exa" :
   cc06Names.has(name) ? "cc06" : historyNames.has(name) ? "history" : "native"
 let chats = [],
@@ -80,6 +81,8 @@ function loadSettings() {
     const prefs = JSON.parse(localStorage.getItem(settingsKey))
     $("webSearch").checked = prefs?.webSearch !== false
     $("background").checked = prefs?.background !== false
+    const saved = prefs?.toolSearchFlash
+    $("toolSearchFlash").value = searchDefault !== "off" && ["none", "low", "off"].includes(saved) ? saved : searchDefault
   } catch {
     $("settingsStatus").textContent = "无法读取浏览器设置，本页使用默认值。"
   }
@@ -89,6 +92,7 @@ function saveSettings() {
     localStorage.setItem(settingsKey, JSON.stringify({
       webSearch: $("webSearch").checked,
       background: $("background").checked,
+      toolSearchFlash: $("toolSearchFlash").value,
     }))
     $("settingsStatus").textContent = "已保存在此浏览器，从下一条消息起生效。"
   } catch {
@@ -470,11 +474,20 @@ function renderEvent(e, i, t) {
   if (tool) {
     const outcome = e.reused ? "复用本轮结果" : e.error ? (e.started ? "调用失败" : "未执行") : incomplete ? (active ? "调用中" : "未完成") : "调用成功"
     sub = (e.source === "cc06" ? "MCP · CC06" : e.source === "exa" ? "MCP · Exa" :
-      e.source === "history" ? "历史查询" : "本地工具") + " · " + outcome + (e.retries ? " · 重试 " + e.retries + " 次" : "")
+      e.source === "history" ? "历史查询" : e.name === "tool_search" ? "工具检索" : "本地工具") + " · " + outcome + (e.retries ? " · 重试 " + e.retries + " 次" : "")
     detail += line("调用 ID", e.callId)
-    if (e.args) detail += block("输入参数", JSON.stringify(e.args, null, 2))
+    if (e.args && e.name !== "tool_search") detail += block("输入参数", JSON.stringify(e.args, null, 2))
+    if (e.discovery) {
+      const d = e.discovery, flash = d.flash
+      const method = { exact: "精确匹配", bm25: "本地 BM25", flash: "Flash 语义选择", fallback: "回退本地检索", empty: "未命中" }
+      detail += line("检索方式", method[d.method] || d.method) + line("待选工具", d.candidates + " 个") +
+        line("本次加载", d.loaded.join(", ") || "无") + line("新增声明估算", d.schemaTokens + " tokens")
+      if (flash) detail += line("DeepSeek Flash", (flash.effort === "none" ? "关闭思考" : "低思考") +
+        " · " + ({ ok: "成功", invalid: "输出无效", timeout: "超时", error: "请求失败" })[flash.outcome] +
+        " · " + (flash.usage ? (flash.usage.input + flash.usage.output) + " tokens" : "用量未知"))
+    }
     if (e.error) detail += line("错误码", e.error.code) + line("反馈给模型", e.error.message)
-    if (e.value !== undefined) {
+    if (e.value !== undefined && !e.discovery) {
       let result = e.value
       if (e.source === "cc06" || e.source === "exa") {
         try { result = JSON.stringify(JSON.parse(e.value), null, 2) } catch { /* 保留文本 */ }
@@ -505,6 +518,7 @@ function renderEvent(e, i, t) {
       (e.disclosure ? line("本轮范围", ({ public: "公开检索 · 隐藏历史查询", local: "本地工具", history: "历史查询 · 暂停联网",
         history_unavailable: "历史查询未启用 · 暂停联网" })[e.disclosure]) : "") +
       line("本步可用工具", e.tools.join(", ") || "无") +
+      (e.deferred ? line("暂缓加载", e.deferred + " 个工具") : "") +
       line("结束原因", e.finishReason || e.action || duration)
     if (e.stream) {
       const stream = e.stream
@@ -570,13 +584,17 @@ function renderTrace() {
   const models = t.events.filter((e) => e.kind === "model")
   const executions = t.events.filter(e => e.kind === "tool" && e.started !== false).length
   const issues = t.events.filter(e => e.error).length
-  const tokens = models.reduce((sum, e) => sum + (e.usage?.input || 0) + (e.usage?.output || 0)
+  const discoveryTokens = t.events.reduce((sum, e) => sum + (e.discovery?.flash?.usage?.input || 0) + (e.discovery?.flash?.usage?.output || 0), 0)
+  const tokens = discoveryTokens + models.reduce((sum, e) => sum + (e.usage?.input || 0) + (e.usage?.output || 0)
     + (e.context?.auto?.usage?.input || 0) + (e.context?.auto?.usage?.output || 0), 0)
   const context = models[models.length - 1]?.context
   const complete = t.status === "done"
   const meta = t.metrics
   const degraded = t.outcome === "degraded"
-  const partialUsage = !t.mock && t.status !== "working" && (meta ? !meta.usageComplete : models.some(e => !e.usage))
+  const missingDiscovery = t.events.some(e => e.name === "tool_search" && e.started &&
+    (!e.discovery || (e.discovery.flash && !e.discovery.flash.usage)))
+  const partialUsage = !t.mock && t.status !== "working" &&
+    (meta ? !meta.usageComplete : missingDiscovery || models.some(e => !e.usage))
   const oldTop = $("trace").scrollTop
   $("trace").innerHTML = `<div class="traceNav">
     <button class="icon" aria-label="上一轮" data-select="-1" ${selected === 0 ? "disabled" : ""}>${icon("ChevronLeft")}</button>
@@ -633,6 +651,7 @@ function receive(t, data) {
         offset: data.offset,
         phase: data.phase,
         disclosure: data.disclosure,
+        deferred: data.deferred,
         context: data.context,
         plainTextRepair: data.plainTextRepair,
         messages: data.messages,
@@ -688,7 +707,7 @@ function receive(t, data) {
       break
     }
     case "tool_end":
-      Object.assign(toolEvent(t, data), { ms: data.ms, value: data.value })
+      Object.assign(toolEvent(t, data), { ms: data.ms, value: data.value, discovery: data.discovery })
       break
     case "done":
       if (data.sop06 && t === turns()[turns().length - 1] && t.mock === !live) sop06 = data.sop06
@@ -756,6 +775,7 @@ async function submit(question, { tool, ...input } = {}) {
     startedAt: new Date().toISOString(),
     mock: !live,
     thinking: live && effort !== "none",
+    ...(live && models[model].provider === "deepseek" && { toolSearchFlash: $("toolSearchFlash").value }),
     ...(live ? { model, modelVersion: models[model].version, reasoningEffort: effort } : {}),
     tools: tool ? [tool] : selectedTools(),
   }
@@ -935,6 +955,7 @@ $("help").onclick = () =>
     "试试「洛杉矶和纽约现在几点？」或「2026/01/15 是星期几？」。在模拟模式下，展开「执行轨迹」可查看同一步的两次查询，或日期格式修正过程。",
     "对话记录和访问凭证保存在当前标签页。服务端普通在线会话最多保留 128 轮、512 条消息、约 120 万字符，模拟和客服会话最多 12 轮。切换在线模型后，按所选模型的预算发送对话上下文、工具结果和召回的记忆。",
     "在侧栏「设置」中管理联网搜索和后台运行，两项默认开启。联网搜索会向 Exa 发送检索词和网页链接。客服对话自动暂停联网。模拟模型可用「搜索」加公开关键词进行检索。",
+    "普通在线对话通过 tool_search 按需加载工具，工具搜索只在本轮生效。DeepSeek 可使用 Flash 区分本地难以判断的候选。",
     "工具数量含设置中启用的联网工具。展开执行轨迹可查看每一步实际提供的工具。要找旧对话，可输入「/history 上次约定的端口」。查询历史的这一轮不会联网。",
     "后台运行允许切换对话或刷新页面，停止按钮会主动取消任务。恢复时只使用已完整保存的工具结果。缺少回执时，请先核对执行轨迹。",
     "在「记忆与上下文」里保存跨会话偏好，输入 /memory 可直接打开。输入 /compact 管理本对话摘要。客服会话不使用个人记忆。",
@@ -1038,12 +1059,16 @@ fetch("/api/status")
   .then((status) => {
     setModelOptions(status)
     persistentEnabled = !!status.persistent
+    searchDefault = status.toolSearch?.flash ?? "off"
+    $("toolSearchFlash").disabled = searchDefault === "off"
+    if (searchDefault === "off") $("toolSearchHelp").textContent = "服务端已关闭 Flash 辅助选择，仅使用本地检索。"
+    loadSettings()
     $("storageInfo").hidden = false
     $("storageInfo").textContent = status.persistent
       ? "普通会话与工具结果在本机保存 7 天（按最后访问计）。保留当前标签页，重启后可继续对话。启用客服工具后，该会话改为仅内存保存。"
       : "当前仅在内存中保存会话，服务重启后上下文将失效。"
     const row = tool => `
-      <label><span><b>${esc(tool.name)}</b><small>${esc(tool.description)}</small></span>
+      <label><span><b>${esc(tool.name)}</b>${tool.deferred ? " · 按需加载" : ""}<small>${esc(tool.description)}</small></span>
         <input type="checkbox" value="${esc(tool.name)}" ${tool.source === "cc06" ? "data-cc06" : tool.source === "history" ? "data-history checked" : "checked"}>
       </label>`
     const cc06 = status.tools.filter(t => t.source === "cc06")

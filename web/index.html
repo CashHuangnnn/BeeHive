@@ -194,6 +194,18 @@
         </span>
         <input id="background" type="checkbox" role="switch" checked aria-labelledby="backgroundLabel" aria-describedby="backgroundHelp" />
       </label>
+      <label class="discoverySetting">
+        <span class="settingIcon"><i data-lucide="list-filter"></i></span>
+        <span>
+          <b id="toolSearchLabel">工具检索</b>
+          <small id="toolSearchHelp">先在本地匹配。使用 DeepSeek 时，匹配不明确可额外调用一次 Flash，按实际用量计费。只发送检索短语和候选工具简介。</small>
+        </span>
+        <select id="toolSearchFlash" aria-labelledby="toolSearchLabel" aria-describedby="toolSearchHelp">
+          <option value="none">Flash · 关闭思考</option>
+          <option value="low">Flash · 低思考</option>
+          <option value="off">仅本地检索</option>
+        </select>
+      </label>
       <button id="settingsMemory" class="sideBottom"><i data-lucide="notebook-text"></i>管理记忆与上下文<i data-lucide="chevron-right"></i></button>
       <p id="storageInfo" hidden></p>
       <p id="settingsStatus" role="status">自动保存在此浏览器，从下一条消息起生效。</p>

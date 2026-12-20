@@ -1263,6 +1263,18 @@ dialog::backdrop,
   font-size: 13px;
   color: #666960;
 }
+#generalSettings .discoverySetting { grid-template-columns: 34px minmax(0, 1fr); }
+#toolSearchFlash {
+  grid-column: 2;
+  justify-self: start;
+  max-width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper, #fff);
+  color: inherit;
+  font: inherit;
+}
 #settings #webNotice { color: var(--amber); }
 #settingsStatus {
   padding: 14px 0 17px;
