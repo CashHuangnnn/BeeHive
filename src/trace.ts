@@ -86,7 +86,7 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
         if (event.phase === "correct") corrections++
         if (event.phase === "repair") regenerations++
         modelStart = performance.now()
-        log("info", "model.start", { step: steps, phase: event.phase, messages: event.messages, tools: event.tools.length,
+        log("info", "model.start", { step: steps, phase: event.phase, disclosure: event.disclosure, messages: event.messages, tools: event.tools.length,
           model, reasoningEffort: event.plainTextRepair && model !== "mock" ? minimalEffort(model) : options.reasoningEffort, inputEstimate: event.context?.estimated,
           meter: event.context?.meter, adjustment: event.context?.adjustment, inputBudget: event.context?.budget, keepTokens: event.context?.keep,
           condensed: event.context?.condensed, pruned: event.context?.pruned, recalled: event.context?.recalled })

@@ -222,7 +222,11 @@ function updateMode() {
   const notice = $("webSearch").checked ? webRestriction(names) : ""
   $("webNotice").textContent = notice
   $("webNotice").hidden = !notice
-  $("toolCount").textContent = "工具 " + names.length
+  const webEnabled = $("webSearch").checked && !notice
+  $("webToolStatus").hidden = !webEnabled
+  $("webToolStatus").textContent = webEnabled ? "联网 · " + webTools.join("、") + "（按需提供）" : ""
+  $("toolCount").textContent = "工具 " + (names.length + (webEnabled ? webTools.length : 0))
+  $("toolCount").title = "已启用的工具总数（含联网）。每步提供给模型的工具见执行轨迹。"
   $("idRow").hidden = !names.includes("identify_customer")
   $("otpRow").hidden = !names.includes("verify_otp")
   $("backupRow").hidden = !names.includes("backup_verification") || view?.phase !== "backup"
@@ -447,10 +451,11 @@ const rejectedReasons = {
   source_cap: "来源已满", fetch_cap: "请求的正文页数超出额度", batch_cap: "本步调用过多",
   turn_call_cap: "超出本轮剩余调用额度", protocol_batch_cap: "超出协议批次上限",
   empty_text: "回答为空", markup_in_text: "正文含工具标记", markup_in_reasoning: "思考中含工具标记",
+  tool_scope_conflict: "请求了本步未提供的工具，整批未执行",
   tool_call_in_answer_only: "仅回答阶段仍在请求工具",
 }
 const recoveryActions = {
-  correct_request: "调整检索请求", finalize: "结束检索并作答", regenerate: "重新生成回答",
+  correct_request: "调整工具请求", finalize: "结束检索并作答", regenerate: "重新生成回答",
   retry: "等待后重试模型请求", fallback: "保留来源", fail: "结束本轮", compact: "压缩上下文后重试",
 }
 function renderEvent(e, i, t) {
@@ -495,9 +500,11 @@ function renderEvent(e, i, t) {
       line("模型", t.mock ? "本地规则" : t.model ?? "deepseek-flash") +
       (t.modelVersion ? line("版本", t.modelVersion) : "") +
       (t.reasoningEffort ? line("思考强度", e.plainTextRepair ? (efforts[models[t.model]?.efforts[0]] ?? "关闭") + "（纯文本补答）" : efforts[t.reasoningEffort] ?? t.reasoningEffort) : "") +
-      line("阶段", ({ normal: "可调用工具", correct: "调整检索请求", final: "仅回答", repair: "关闭工具后补答" })[e.phase] || "常规") +
+      line("阶段", ({ normal: "可调用工具", correct: "调整工具请求", final: "仅回答", repair: "关闭工具后补答" })[e.phase] || "常规") +
       line("输入消息", e.messages + " 条") +
-      line("可用工具", e.tools.join(", ") || "无") +
+      (e.disclosure ? line("本轮范围", ({ public: "公开检索 · 隐藏历史查询", local: "本地工具", history: "历史查询 · 暂停联网",
+        history_unavailable: "历史查询未启用 · 暂停联网" })[e.disclosure]) : "") +
+      line("本步可用工具", e.tools.join(", ") || "无") +
       line("结束原因", e.finishReason || e.action || duration)
     if (e.stream) {
       const stream = e.stream
@@ -510,6 +517,7 @@ function renderEvent(e, i, t) {
       const c = e.context
       detail += line("预估输入", c.estimated.toLocaleString() + " / " + c.budget.toLocaleString() + " tokens") +
         line("计量方式", c.meter === "usage" ? "上一请求用量校准 · +" + (c.adjustment || 0).toLocaleString() + " tokens" : "本地估算") +
+        (usage?.input > 0 ? line("实际输入 − 预估", (usage.input - c.estimated).toLocaleString(undefined, { signDisplay: "exceptZero" }) + " tokens") : "") +
         line("工作窗口", c.window.toLocaleString() + " tokens") +
         line("输出预留", (c.reserve ?? c.output).toLocaleString() + " tokens") +
         line("单次生成上限", c.output.toLocaleString() + " tokens") +
@@ -624,6 +632,7 @@ function receive(t, data) {
         step: data.step,
         offset: data.offset,
         phase: data.phase,
+        disclosure: data.disclosure,
         context: data.context,
         plainTextRepair: data.plainTextRepair,
         messages: data.messages,
@@ -926,6 +935,7 @@ $("help").onclick = () =>
     "试试「洛杉矶和纽约现在几点？」或「2026/01/15 是星期几？」。在模拟模式下，展开「执行轨迹」可查看同一步的两次查询，或日期格式修正过程。",
     "对话记录和访问凭证保存在当前标签页。服务端普通在线会话最多保留 128 轮、512 条消息、约 120 万字符，模拟和客服会话最多 12 轮。切换在线模型后，按所选模型的预算发送对话上下文、工具结果和召回的记忆。",
     "在侧栏「设置」中管理联网搜索和后台运行，两项默认开启。联网搜索会向 Exa 发送检索词和网页链接。客服对话自动暂停联网。模拟模型可用「搜索」加公开关键词进行检索。",
+    "工具数量含设置中启用的联网工具。展开执行轨迹可查看每一步实际提供的工具。要找旧对话，可输入「/history 上次约定的端口」。查询历史的这一轮不会联网。",
     "后台运行允许切换对话或刷新页面，停止按钮会主动取消任务。恢复时只使用已完整保存的工具结果。缺少回执时，请先核对执行轨迹。",
     "在「记忆与上下文」里保存跨会话偏好，输入 /memory 可直接打开。输入 /compact 管理本对话摘要。客服会话不使用个人记忆。",
     "按 ⌘ / Ctrl + K 新建对话，Enter 发送，Shift + Enter 换行。",
@@ -1043,7 +1053,7 @@ fetch("/api/status")
     webTools = status.tools.filter(t => t.source === "exa" && ["web_search", "web_fetch"].includes(t.name)).map(t => t.name)
     if (!webTools.includes("web_search")) webTools = []
     $("toolList").innerHTML = status.tools.filter(t => t.source === "native").map(row).join("") +
-      (historyTools.length ? '<span class="menuLabel">历史查询 · 只读<small>可检索本标签页已授权的普通在线对话。命中内容会发送给当前模型。</small></span>' + historyTools.map(row).join("") : "") +
+      (historyTools.length ? '<span class="menuLabel">历史查询 · 只读<small>问旧对话时按需提供，暂停本轮联网。可用 /history 明确指定。命中内容会发送给当前模型。</small></span>' + historyTools.map(row).join("") : "") +
       (cc06.length ? `<span class="menuLabel cc06Header">BumbleBee · CC06（${cc06.length}）<small>仅限模拟客户。灰色工具在当前阶段不可用，转人工仅支持在线模式。</small></span>` + cc06.map(row).join("") :
         status.cc06Unavailable ? '<span class="menuLabel cc06Header">CC06 连接失败，请检查 Hub 后重启 BeeHive。</span>' : "")
     refreshSop06()

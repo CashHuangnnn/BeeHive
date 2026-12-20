@@ -53,8 +53,12 @@ async function test() {
       const current = [...messages].reverse().find(m => m.type === "user")
       if (current?.type === "user" && current.text === "读取其他对话") {
         const last = messages[messages.length - 1]
-        if (last.type === "user") return { type: "tool_call", name: "search_history", callId: "find",
-          args: { scope: "others", query: "第一条记录" } }
+        assert.equal(context?.disclosure, "history")
+        assert(!context?.web && !seenTools.includes("web_search") && !seenTools.includes("web_fetch"))
+        if (last.type === "user") {
+          assert(seenTools.includes("search_history") && !seenTools.includes("read_history"))
+          return { type: "tool_call", name: "search_history", callId: "find", args: { scope: "others", query: "第一条记录" } }
+        }
         if (last.type === "tool_result" && !last.error) {
           observations.push(last.value)
           const hit = JSON.parse(last.value).matches?.[0]
@@ -158,7 +162,8 @@ async function test() {
     const readOther = async (other?: Auth) => {
       observations.length = 0
       const event = await call("runs", { messageId: randomUUID(), mode: "background",
-        question: "读取其他对话" }, reader, undefined, 200, other)
+        question: "读取其他对话", ...(other && { tools: ["search_history", "read_history", "get_context_summary",
+          "web_search", "web_fetch"] }) }, reader, undefined, 200, other)
       assert.equal(event.type, "done")
       assert(!JSON.stringify(event).includes(first.token))
       return observations.map(o => JSON.parse(o))

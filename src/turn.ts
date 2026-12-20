@@ -1,3 +1,4 @@
+import { planDisclosure } from "./disclosure"
 import { contextPolicy } from "./context"
 import { autoCompactor, semanticSummary, type StagedSummary } from "./compaction"
 import { AgentError } from "./errors"
@@ -65,9 +66,9 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
   if (!chatKey && remote.length) throw new Error("使用 CC06 需要有效的对话 ID")
   const phase = cc06?.view(chatKey)
   // 防止模型把客服结果拼进对外查询。只允许在没有客服工具和业务上下文时搜索。
-  const web = enabled.has("web_search")
-  if (!web && enabled.has("web_fetch")) throw new Error("读取网页需要同时启用联网检索")
-  if (web && (managed?.hasBusiness || remote.length || (phase && phase.phase !== "identify") ||
+  const requestedWeb = enabled.has("web_search")
+  if (!requestedWeb && enabled.has("web_fetch")) throw new Error("读取网页需要同时启用联网检索")
+  if (requestedWeb && (managed?.hasBusiness || remote.length || (phase && phase.phase !== "identify") ||
       prior.some(m => m.type === "tool_result" && source(m.name) === "cc06"))) {
     throw new Error("请在不含 CC06 客服数据的新对话中使用联网搜索")
   }
@@ -83,6 +84,8 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
     inputs.backupAnswer ? "已通过工具面板提交本题的备用核验答案，请执行核验。" :
     inputs.otp ? "已通过工具面板提交模拟验证码，请执行核验。" :
     inputs.transactionChoice ? "已在面板确认交易，请查询该笔交易的详情并解释失败原因及扣账情况。" : data.question.trim()
+  const disclosure = !mock && !remote.length ? planDisclosure(question, enabled) : undefined
+  const web = requestedWeb && (!disclosure || disclosure.scope === "public")
   const profile = web ? "web" : remote.length ? "cc06" : "general"
   const budget = profiles[profile]
   const canPersonalize = managed && !managed.hasBusiness && !remote.length
@@ -131,7 +134,7 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
       const model: Model = blocked && phase ? async () => ({ type: "answer", text: phase.hint })
         : settings ? onlineModel({ emit, signal, maxTokens: budget.maxTokens, ...settings }) : mockModel
       const messages = await runTurn(question, model, intent ? selectTools(enabled, [intent]) : enabled, budget.maxSteps, {
-        prior, context, compact, usageInput: () => inputUsage,
+        prior, context, compact, disclosure, usageInput: () => inputUsage,
         canRetryRequest: () => !!settings && !!canPersonalize && !delivered && inputUsage === undefined,
         signal,
         onEvent: emit,

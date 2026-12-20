@@ -18,7 +18,7 @@ export class AgentError extends Error {
 }
 
 export type BudgetReason = "source_cap" | "fetch_cap" | "batch_cap" | "turn_call_cap" | "protocol_batch_cap"
-export type RejectionReason = BudgetReason | "empty_text" | "markup_in_text" | "markup_in_reasoning" | "tool_call_in_answer_only"
+export type RejectionReason = BudgetReason | "tool_scope_conflict" | "empty_text" | "markup_in_text" | "markup_in_reasoning" | "tool_call_in_answer_only"
 
 export class ModelRejection extends AgentError {
   constructor(code: "TOOL_LIMIT" | "INVALID_ANSWER", readonly reason: RejectionReason, message: string) {

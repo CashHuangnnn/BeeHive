@@ -1,5 +1,6 @@
 import type { StreamStats } from "./stream"
 import type { CompactStep } from "./compaction"
+import { disclosedTools, hasHistorySource, isWebTool, planDisclosure, rejectScopeConflict, type Disclosure, type DisclosurePlan } from "./disclosure"
 import { isHistoryTool } from "./history-tools"
 import { project, type ContextPolicy, type ContextReport, type Reference } from "./context"
 import { performance } from "perf_hooks"
@@ -32,6 +33,7 @@ export function toolReply(calls: ToolCall[], extra: { text?: string; reasoning?:
 }
 
 export type ModelContext = {
+  disclosure?: Disclosure
   recovering?: boolean
   reportStream?: (stats: StreamStats) => void
   repairLimit?: number
@@ -70,7 +72,7 @@ export function validateReply(reply: Reply) {
 }
 
 export type LoopEvent =
-  | { type: "model_start"; step: number; messages: number; tools: string[]; phase?: ModelContext["phase"]; plainTextRepair?: boolean; context?: ContextReport }
+  | { type: "model_start"; step: number; disclosure?: Disclosure; messages: number; tools: string[]; phase?: ModelContext["phase"]; plainTextRepair?: boolean; context?: ContextReport }
   | (Diagnostics & { type: "model_end"; step: number; ms: number; action: Reply["type"] | "rejected"; count?: number; code?: AgentError["code"] })
   | { type: "turn_degraded"; code: AgentError["code"] }
   | ToolEvent
@@ -85,6 +87,7 @@ export type BatchCheckpoint = {
 }
 
 type TurnOptions = {
+  disclosure?: DisclosurePlan
   compact?: CompactStep
   usageInput?: () => number | undefined
   canRetryRequest?: () => boolean
@@ -106,19 +109,23 @@ export async function runTurn(
   options: TurnOptions = {},
 ): Promise<Message[]> {
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new RangeError("maxSteps 必须是正安全整数")
-  const { prior = [], onEvent, evidence, reserveMs = 0 } = options
+  const { prior = [], onEvent, reserveMs = 0 } = options
+  // HTTP 入口提前选档。直接运行带历史工具的循环也必须先收窄工具范围。
+  const disclosure = options.disclosure ?? ([...tools.keys()].some(isHistoryTool) ? planDisclosure(question, tools) : undefined)
+  const evidence = !disclosure || disclosure.scope === "public" ? options.evidence : undefined
   const limits = turnLimits(options.limits)
   if (!Number.isSafeInteger(reserveMs) || reserveMs < 0 || reserveMs >= limits.timeoutMs) throw new RangeError("无效的回答预留时间")
   const history: Message[] = [...prior, { type: "user", text: question }]
   let priorSize = prior.length
   let usedHistory = false, usedWeb = false
-  const isWeb = (name: string) => name === "web_search" || name === "web_fetch"
+  let historySource = false
   const deadline = performance.now() + limits.timeoutMs
   const toolDeadline = reserveMs ? deadline - reserveMs : undefined
   return withDeadline(options.signal, limits.timeoutMs, new AgentError("TURN_TIMEOUT", "本轮执行超时"), async signal => {
     const scheduler = new TurnScheduler(tools, limits, signal, onEvent, toolDeadline)
-    let corrections = 0, regenerations = 0, recoveries = 0, retried = false
+    let regenerations = 0, recoveries = 0, retried = false
     let overflow = false
+    let correction: "scope" | "budget" | undefined
     let next: ModelContext["phase"] = "normal"
     let notice: string | undefined
     for (let step = 1; step <= maxSteps; step++) {
@@ -128,19 +135,19 @@ export async function runTurn(
       const researchDone = usedWeb && web && !web.remainingSources && !web.remainingFetches
       const closing = researchDone || next === "repair" || next === "final" || step === maxSteps ||
         (toolDeadline !== undefined && start >= toolDeadline)
-      const enabled = closing ? new Map<string, Tool>() : new Map(scheduler.available())
+      const eligible = closing ? new Map<string, Tool>() : scheduler.available()
+      const enabled = disclosedTools(eligible, disclosure, historySource)
+      const correctingBudget = next === "correct" && correction === "budget"
       for (const name of enabled.keys()) {
-        if ((usedHistory && isWeb(name)) || (usedWeb && isHistoryTool(name))) enabled.delete(name)
-      }
-      if (next === "correct") {
-        for (const name of enabled.keys()) if (name !== "web_search" && name !== "web_fetch") enabled.delete(name)
+        if ((usedHistory && isWebTool(name)) || (usedWeb && isHistoryTool(name)) ||
+            (correctingBudget && !isWebTool(name))) enabled.delete(name)
       }
       const available = describeTools(enabled)
       const phase: ModelContext["phase"] = next === "repair" ? "repair" : !enabled.size ? "final" : next
       const capacity = { batchCapacity: enabled.size ? scheduler.batchCapacity : 0, remainingCalls: scheduler.remainingCalls }
-      const meta: Diagnostics = { phase, ...web, ...capacity, corrections, regenerations, recoveryRequests: recoveries }
+      const meta: Diagnostics = { phase, ...web, ...capacity, corrections: correction ? 1 : 0, regenerations, recoveryRequests: recoveries }
       const context: ModelContext = {
-        phase, batchCapacity: capacity.batchCapacity, web, notice,
+        phase, batchCapacity: capacity.batchCapacity, web, notice, disclosure: disclosure?.scope,
         reportStream(stats) { meta.stream = stats },
         repairLimit: phase === "repair" ? Math.min(4096, Math.max(1, Math.floor((deadline - start - 1000) * .06))) : undefined,
         materials: phase === "repair" && web?.sources ? evidence?.materials() : undefined,
@@ -157,7 +164,7 @@ export async function runTurn(
             reserve: options.context.reserve ?? options.context.output,
             output: Math.min(options.context.output, context.repairLimit ?? 4096) } : options.context
         if (policy) {
-          const envelope = [phase, web, notice, context.batchCapacity]
+          const envelope = [phase, web, notice, context.batchCapacity, context.disclosure]
           projection = project(history, priorSize, available, policy, overflow, context.materials, envelope)
           if (options.compact && !overflow && next === "normal" && !closing) {
             const attempt = await options.compact({ history, priorSize, preview: projection, signal,
@@ -184,6 +191,7 @@ export async function runTurn(
       const input = projection?.input ?? history
       context.reference = projection?.reference
       onEvent?.({ type: "model_start", step, phase, messages: input.length, tools: available.map(t => t.name),
+        ...(disclosure && { disclosure: disclosure.scope }),
         ...(projection && { context: projection.report }),
         ...(context.materials ? { plainTextRepair: true } : {}) })
       if (signal.aborted) throw cancelled()
@@ -200,8 +208,9 @@ export async function runTurn(
         calls = reply.type === "answer" ? [] : callsOf(reply)
         if (meta.finishReason === undefined) Object.assign(meta, counts(calls.map(c => c.name)), { textLength: reply.text?.length ?? 0 })
         validateReply(reply)
+        if (disclosure && !correctingBudget && !closing) rejectScopeConflict(calls, eligible, enabled)
         const requestsHistory = calls.some(call => isHistoryTool(call.name))
-        const requestsWeb = calls.some(call => isWeb(call.name))
+        const requestsWeb = calls.some(call => isWebTool(call.name))
         if ((requestsHistory && (requestsWeb || usedWeb)) || (requestsWeb && usedHistory)) {
           throw new AgentError("TOOL_DENIED", "历史查询和联网搜索需要分轮执行")
         }
@@ -241,14 +250,17 @@ export async function runTurn(
           options.canRetryRequest?.() && (enabled.size ? toolDeadline ?? deadline : deadline) - now > delay + 1000
         const recoverable = invalid || limit || transient || transport ||
           ["MODEL_INCOMPLETE", "MODEL_TIMEOUT", "MODEL_CONTEXT_OVERFLOW"].includes(err.code)
-        const canCorrect = err instanceof BudgetRejection && !corrections && remainingSteps >= 2 &&
-          (toolDeadline === undefined || now < toolDeadline) && (enabled.has("web_search") || enabled.has("web_fetch"))
+        const scopeConflict = err instanceof ModelRejection && err.reason === "tool_scope_conflict"
+        const canCorrect = !correction && remainingSteps >= 2 && (toolDeadline === undefined || now < toolDeadline) &&
+          (scopeConflict ? enabled.size > 0 : err instanceof BudgetRejection && (enabled.has("web_search") || enabled.has("web_fetch")))
         let nextAction: Diagnostics["nextAction"]
         if (canRetry) {
           retried = true
           nextAction = "retry"
-        } else if (canContinue && limit) {
-          if (err instanceof BudgetRejection) {
+        } else if (canContinue && (scopeConflict || limit)) {
+          if (scopeConflict) {
+            notice = "上批请求全部未执行。仅使用本步提供的工具，不复用上批参数。资料不足时说明限制。"
+          } else if (err instanceof BudgetRejection) {
             notice = budgetNotice(err.limit)
             if (err.recordable) {
               const skipped = calls.map(call => ({ ...call, args: call.args ?? {} }))
@@ -257,7 +269,7 @@ export async function runTurn(
           } else notice = err instanceof ModelRejection && err.reason === "protocol_batch_cap"
             ? budgetNotice(err.reason) : "检索阶段已结束，请根据现有材料作答。"
           if (canCorrect) {
-            corrections++
+            correction = scopeConflict ? "scope" : "budget"
             next = "correct"
             nextAction = "correct_request"
           } else {
@@ -292,8 +304,9 @@ export async function runTurn(
       next = "normal"
       notice = undefined
       const batch = await scheduler.run(calls, step, enabled)
+      historySource ||= batch.results.some(hasHistorySource)
       usedHistory ||= batch.calls.some(call => isHistoryTool(call.name))
-      usedWeb ||= batch.calls.some(call => isWeb(call.name))
+      usedWeb ||= batch.calls.some(call => isWebTool(call.name))
       const extra = { ...(reply.text !== undefined ? { text: reply.text } : {}),
         ...(reply.reasoning !== undefined ? { reasoning: reply.reasoning } : {}) }
       history.push(toolReply(batch.calls, extra), ...(evidence ? evidence.collect(batch.results) : batch.results))
