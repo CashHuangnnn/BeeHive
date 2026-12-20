@@ -3,6 +3,7 @@ import { dirname } from "path"
 import type { Message } from "./loop"
 import type { Memory } from "./memory"
 import type { Digest } from "./context"
+import { TOOL_SEARCH } from "./tools"
 import { SessionArchive } from "./archive"
 import { RunError, type Checkpoint, type RunEvent, type RunStatus, type SavedRun } from "./run"
 
@@ -229,12 +230,13 @@ export class SessionStore {
       if (event.type === "run_recovered") {
         this.check(this.write("UPDATE runs SET claimed=1,checkpoint=NULL WHERE id=? AND claimed=0", id))
       }
-      if (event.type === "tool_start") {
+      // 目录查询只改变本轮内存中的可见工具，无业务操作，不使上一次有效证据失效。
+      if (event.type === "tool_start" && event.name !== TOOL_SEARCH) {
         // 新批次已经发出，旧检查点不能越过它执行。
         this.write("UPDATE runs SET checkpoint=NULL WHERE id=?", id)
         this.write("INSERT INTO receipts VALUES(?,?,?,?,'pending',?)", id, event.step, event.callId, event.name, seq)
       }
-      if (event.type === "tool_end" || (event.type === "tool_error" && event.started)) {
+      if ((event.type === "tool_end" && !event.discovery) || (event.type === "tool_error" && event.started && event.name !== TOOL_SEARCH)) {
         this.check(this.write(`UPDATE receipts SET status=?,eventSeq=?
           WHERE runId=? AND step=? AND callId=? AND status='pending'`,
           event.type === "tool_end" ? "succeeded" : "failed", seq, id, event.step, event.callId))

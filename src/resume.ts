@@ -44,7 +44,7 @@ export function resumeTurn(online: OnlineModel): Resume {
       if (ms <= 0) throw timeout
       let replaying = true
       const trace = startAgentTrace((...args) => { if (!replaying) log(...args) }, settings?.model ?? "mock", prior.length, {
-        profile: point.profile, prices: settings && loadPrices(undefined, settings.model),
+        profile: point.profile, flashPrices: loadPrices(undefined, "deepseek-flash"), prices: settings && loadPrices(undefined, settings.model),
         reasoningEffort: settings?.reasoningEffort, webStats: () => point.stats ?? {},
       })
       for (const e of saved.events) {

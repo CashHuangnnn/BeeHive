@@ -51,6 +51,15 @@ async function test() {
       }
       seenTools = tools.map(t => t.name)
       const current = [...messages].reverse().find(m => m.type === "user")
+      if (current?.type === "user" && current.text === "看看能用的本地能力") {
+        const last = messages[messages.length - 1]
+        if (last.type === "user") {
+          assert.deepEqual(seenTools, ["tool_search"])
+          return { type: "tool_call", name: "tool_search", callId: "discover", args: { query: "星期" } }
+        }
+        assert(last.type === "tool_result" && last.name === "tool_search" && !last.error)
+        assert(seenTools.includes("get_weekday") && !seenTools.includes("get_time"))
+      }
       if (current?.type === "user" && current.text === "读取其他对话") {
         const last = messages[messages.length - 1]
         assert.equal(context?.disclosure, "history")
@@ -110,6 +119,15 @@ async function test() {
   try {
     await boot()
     assert.equal((await context(legacy)).retained, 1)
+    const lookup = { messageId: randomUUID(), mode: "background", tools: ["get_time", "get_weekday"],
+      question: "看看能用的本地能力", toolSearchFlash: "off" }
+    const discovered = await call("runs", lookup, await session())
+    assert.equal(discovered.type, "done")
+    assert.equal(discovered.metrics.toolSearches, 1)
+    assert.equal(discovered.metrics.flashRequests, 0)
+    assert.doesNotMatch(JSON.stringify(discovered.messages), /tool_search|星期/)
+    await call("runs", { ...lookup, tools: ["tool_search"] }, await session(), undefined, 400)
+    await call("runs", { ...lookup, toolSearchFlash: "max" }, await session(), undefined, 400)
     await call("memories", { action: "list" }, undefined, undefined, 403)
     const entry = { action: "save", pinned: true, text: "记忆测试暗号" }
     const { items } = await memory(entry)

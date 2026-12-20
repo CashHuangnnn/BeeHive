@@ -1,4 +1,6 @@
 import { performance } from "perf_hooks"
+import type { SummaryUsage } from "./context"
+import { TOOL_SEARCH } from "./tools"
 import type { LoopEvent } from "./loop"
 import type { ProviderEvent } from "./stream"
 import type { Log } from "./logger"
@@ -25,6 +27,7 @@ type TraceOptions = {
   reasoningEffort?: Effort
   profile?: keyof typeof profiles
   prices?: ReturnType<typeof loadPrices>
+  flashPrices?: ReturnType<typeof loadPrices>
   webStats?: () => Record<string, number>
 }
 
@@ -38,6 +41,8 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
   const { profile, prices } = options
   const usage = new Map<number, { input: number; output: number; cached?: number }>()
   let compacted = false, incomplete = false
+  let lookups = 0, flashRequests = 0
+  let flashUsage: SummaryUsage | undefined
   let degraded = false, rejected = 0, corrections = 0, regenerations = 0
   const selection = { model, modelVersion: model === "mock" ? undefined : models[model].version,
     reasoningEffort: options.reasoningEffort }
@@ -52,10 +57,24 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
       if (cached === undefined) cachedKnown = false
       else cachedTokens += cached
     }
-    const usageComplete = !incomplete && steps > 0 && usage.size === steps + Number(compacted)
-    const costCny = prices && usageComplete && cachedKnown ?
+    const interruptedSearch = [...active.values()].some(e => e.name === TOOL_SEARCH)
+    const usageComplete = !incomplete && !interruptedSearch && steps > 0 && usage.size === steps + Number(compacted) &&
+      flashRequests === Number(!!flashUsage)
+    let costCny = prices && usageComplete && cachedKnown ?
       ((inputTokens - cachedTokens) * prices.input + cachedTokens * prices.cached + outputTokens * prices.output) / 1_000_000 : undefined
+    // 检索模型有独立费率。不能把 Flash 的输入当作 Pro 输入，也不能污染主模型计量基线。
+    if (flashUsage) {
+      const { input, output, cached } = flashUsage
+      inputTokens += input
+      outputTokens += output
+      if (cached === undefined) cachedKnown = false
+      else cachedTokens += cached
+      const rate = options.flashPrices
+      costCny = costCny !== undefined && rate && cached !== undefined
+        ? costCny + ((input - cached) * rate.input + cached * rate.cached + output * rate.output) / 1_000_000 : undefined
+    }
     return { ...selection, profile, rejected, corrections, regenerations, inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, usageComplete,
+      ...(lookups && { toolSearches: lookups, flashRequests, flashTokens: flashUsage && flashUsage.input + flashUsage.output }),
       cachedTokens: cachedKnown && usage.size ? cachedTokens : undefined, costCny, ...options.webStats?.() }
   }
 
@@ -78,7 +97,7 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
         if (event.context?.auto) {
           const { outcome, turns, ms, usage: cost, attempts, stopped, trigger } = event.context.auto
           compacted = true
-          incomplete = !!event.context.auto.incomplete
+          incomplete ||= !!event.context.auto.incomplete
           if (cost) usage.set(0, cost)
           log("info", "context.compact", { outcome, turns, ms, attempts, stopped, trigger, input: cost?.input, output: cost?.output })
         }
@@ -86,7 +105,7 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
         if (event.phase === "correct") corrections++
         if (event.phase === "repair") regenerations++
         modelStart = performance.now()
-        log("info", "model.start", { step: steps, phase: event.phase, disclosure: event.disclosure, messages: event.messages, tools: event.tools.length,
+        log("info", "model.start", { step: steps, phase: event.phase, disclosure: event.disclosure, deferred: event.deferred, messages: event.messages, tools: event.tools.length,
           model, reasoningEffort: event.plainTextRepair && model !== "mock" ? minimalEffort(model) : options.reasoningEffort, inputEstimate: event.context?.estimated,
           meter: event.context?.meter, adjustment: event.context?.adjustment, inputBudget: event.context?.budget, keepTokens: event.context?.keep,
           condensed: event.context?.condensed, pruned: event.context?.pruned, recalled: event.context?.recalled })
@@ -135,11 +154,22 @@ export function startAgentTrace(log: Log, model: "mock" | ModelId, priorMessages
         active.delete(event.callId)
         const fields = { step: event.step, ms: Math.round(event.ms * 100) / 100 }
         if (event.type === "tool_error") {
+          if (event.started && event.name === TOOL_SEARCH) incomplete = true
           toolErrors++
           log("warn", event.started ? "tool.end" : "tool.rejected", {
             ...fields, name: event.name, seq: item?.seq ?? ++sequence, outcome: "error", code: event.error.code,
           })
         } else {
+          if (event.discovery) {
+            lookups++
+            const { method, candidates, loaded, schemaTokens, flash } = event.discovery
+            if (flash) {
+              flashRequests++
+              flashUsage = flash.usage
+            }
+            log("info", "tool.discovery", { ...fields, method, candidates, loaded: loaded.length, schemaTokens,
+              flash: flash?.outcome, effort: flash?.effort, input: flash?.usage?.input, output: flash?.usage?.output })
+          }
           log("info", "tool.end", { ...fields, name: item?.name, seq: item?.seq, outcome: "ok" })
         }
       }

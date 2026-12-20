@@ -17,7 +17,9 @@ import type { Cc06 } from "./cc06"
 import type { Inputs } from "./sop06"
 import type { Progress, Work } from "./run"
 import type { Session } from "./session"
-import { modelSettings } from "./models"
+import { modelSettings, models } from "./models"
+import { loadSetting } from "./config"
+import { flashMode } from "./tool-search"
 
 export type OnlineModel = (options: StreamOptions) => Model
 export type Integrations = { cc06?: Cc06; unavailable?: boolean; search?: McpCall }
@@ -89,6 +91,16 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
   const profile = web ? "web" : remote.length ? "cc06" : "general"
   const budget = profiles[profile]
   const canPersonalize = managed && !managed.hasBusiness && !remote.length
+  const serverEffort = flashMode(loadSetting("BEEHIVE_TOOL_SEARCH_FLASH"))
+  const requestedEffort = data.toolSearchFlash
+  if (requestedEffort !== undefined && requestedEffort !== "none" && requestedEffort !== "low" && requestedEffort !== "off") {
+    throw new Error("工具检索思考档位无效")
+  }
+  const lookupEffort = serverEffort === "off" ? "off" : requestedEffort ?? serverEffort
+  const discovery = settings && canPersonalize ? {
+    flash: models[settings.model].provider === "deepseek" && lookupEffort !== "off"
+      ? { online: onlineModel, effort: lookupEffort } : undefined,
+  } : undefined
   const staged: StagedSummary = {}
   const context = {
     ...contextPolicy(profile, managed?.hasBusiness ? undefined : settings?.model),
@@ -104,7 +116,8 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
     let attemptId = 0, delivered = false
     const release = remote.length ? cc06?.reserve(chatKey) : undefined
     const trace = startAgentTrace(log, settings?.model ?? "mock", prior.length, {
-      profile, prices, reasoningEffort: settings?.reasoningEffort, webStats: web ? session.stats : undefined,
+      profile, prices, flashPrices: discovery?.flash ? loadPrices(undefined, "deepseek-flash") : undefined,
+      reasoningEffort: settings?.reasoningEffort, webStats: web ? session.stats : undefined,
     })
     const cancel = () => trace.end("cancelled")
     signal.addEventListener("abort", cancel, { once: true })
@@ -134,7 +147,7 @@ export function prepareTurn(data: Record<string, unknown>, chatKey: string, log:
       const model: Model = blocked && phase ? async () => ({ type: "answer", text: phase.hint })
         : settings ? onlineModel({ emit, signal, maxTokens: budget.maxTokens, ...settings }) : mockModel
       const messages = await runTurn(question, model, intent ? selectTools(enabled, [intent]) : enabled, budget.maxSteps, {
-        prior, context, compact, disclosure, usageInput: () => inputUsage,
+        prior, context, compact, disclosure, discovery, usageInput: () => inputUsage,
         canRetryRequest: () => !!settings && !!canPersonalize && !delivered && inputUsage === undefined,
         signal,
         onEvent: emit,

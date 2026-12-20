@@ -22,10 +22,10 @@ type Step = ReturnType<typeof query>[]
 type Request = { messages: { role: string; content: string }[]; tools?: { function: { name: string } }[]; reasoning_effort: string }
 
 async function test() {
-  for (const text of [question, "调研历史上的今天", "DeepSeek 的版本历史", "讲解一下 DeepSeek Harness 的上下文摘要机制", "怎么实现一个 token meter"]) {
+  for (const text of [question, "不要查历史对话，只联网搜索 DeepSeek 的公开文档", "调研历史上的今天", "DeepSeek 的版本历史", "讲解一下 DeepSeek Harness 的上下文摘要机制", "怎么实现一个 token meter"]) {
     assert.equal(planDisclosure(text, registry)?.scope, "public")
   }
-  for (const text of ["查看聊天记录", "我之前告诉你的端口是多少", "查其他对话并联网搜索", "/history 固定端口",
+  for (const text of ["昨晚咱俩定的端口是多少", "查看聊天记录", "我之前告诉你的端口是多少", "查其他对话并联网搜索", "/history 固定端口",
     "What did we discuss in our last conversation?"]) {
     assert.equal(planDisclosure(text, registry)?.scope, "history")
   }
@@ -65,11 +65,17 @@ async function test() {
     return { starts, events, result, requests, saved, ran: events.flatMap(e => e.type === "tool_start" ? [e.name] : []) }
   }
 
+  for (const request of ["不要联网，请直接回答", "不用查历史对话，别上网", "Don't browse, just explain it"]) {
+    const local = await simulate(request, [[]])
+    assert.equal(local.starts[0].disclosure, "local")
+    assert.deepEqual(local.starts[0].tools, ["tool_search"])
+  }
   const replay = await simulate(question, [mixed, [web], []])
   assert.deepEqual(replay.starts.map(e => e.phase), ["normal", "correct", "normal"])
-  assert.deepEqual(replay.starts[0].tools, ["get_time", "get_weekday", "web_search"])
+  assert.deepEqual(replay.starts[0].tools, ["web_search", "tool_search"])
+  assert.equal(replay.starts[0].deferred, 2)
   assert.equal(replay.requests[0].reasoning_effort, "max")
-  assert.equal(replay.starts[0].context?.estimated, 501)
+  assert(replay.starts[0].context!.estimated < 501)
   assert.equal(replay.starts[1].context?.meter, "estimate")
   assert.match(replay.requests[1].messages[0].content, /全部未执行/)
   assert(replay.starts[2].tools.includes("web_fetch"))

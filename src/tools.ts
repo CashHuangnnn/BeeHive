@@ -3,6 +3,7 @@ import { performance } from "perf_hooks"
 import { AgentError, ModelRejection } from "./errors"
 import { backoff, cancelled, withDeadline } from "./deadline"
 import { isTransient, type ToolIssue } from "./recovery"
+import type { DiscoveryReport } from "./tool-search"
 
 export type ToolArgs = Readonly<Record<string, unknown>>
 export type InputSchema = {
@@ -19,6 +20,9 @@ export type ToolPolicy = { timeoutMs?: number } & (
 export type Tool = {
   description: string
   policy?: ToolPolicy
+  // 宿主元数据，不随完整 Schema 发送。仅显式标注的只读工具参与按需加载。
+  deferred?: { group: string; keywords: string[]; preload?: string[] }
+  discoveryReport?: () => DiscoveryReport | undefined
   available?: () => boolean
   // 检查本次操作权限，不参与历史回放或参数纠错。
   authorize?: (args: ToolArgs) => void
@@ -29,13 +33,14 @@ export type Tool = {
 }
 export type ToolRegistry = ReadonlyMap<string, Tool>
 export const MAX_BATCH = 8
+export const TOOL_SEARCH = "tool_search"
 export type ToolCall = { name: string; callId: string; args?: ToolArgs; invalidArgs?: true }
 export type ToolEvent =
   | { type: "tool_reused"; step: number; name: string; callId: string; args: ToolArgs; value: string }
   | { type: "tool_start"; step: number; name: string; callId: string; args: ToolArgs }
   | { type: "tool_retry"; step: number; callId: string; delayMs: number }
   | { type: "tool_error"; step: number; name: string; callId: string; error: ToolIssue; ms: number; started: boolean }
-  | { type: "tool_end"; step: number; callId: string; value: string; ms: number }
+  | { type: "tool_end"; discovery?: DiscoveryReport; step: number; callId: string; value: string; ms: number }
 
 export function checkBatch(calls: readonly ToolCall[]) {
   if (!calls.length || calls.length > MAX_BATCH) throw new ModelRejection("TOOL_LIMIT", "protocol_batch_cap", "单步工具数量超出范围")
@@ -56,6 +61,8 @@ const ajv = new Ajv({ strict: true, ownProperties: true })
 export function registerTools(definitions: (Tool & { name: string })[]): ToolRegistry {
   const registry = new Map<string, Tool>()
   for (const { name, ...tool } of definitions) {
+    if (name === TOOL_SEARCH || tool.discoveryReport) throw new Error("工具检索入口由宿主保留")
+    if (tool.deferred && tool.policy?.kind !== "read") throw new Error("按需加载仅支持只读工具")
     const ms = tool.policy?.timeoutMs
     if (ms !== undefined && (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2_147_483_647)) throw new RangeError("工具超时配置无效")
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name) || registry.has(name)) {
@@ -113,7 +120,7 @@ export async function executeTool(
   tool.authorize?.(args)
   if (signal?.aborted) throw cancelled()
   const start = performance.now()
-  onEvent?.({ type: "tool_start", step, name, callId, args })
+  onEvent?.({ type: "tool_start", step, name, callId, args: tool.discoveryReport ? {} : args })
   const policy = tool.policy
   const timeout = Math.min(policy?.timeoutMs ?? 15_000, context.remaining ?? Infinity)
   const value = await withDeadline(signal, timeout, new AgentError("TOOL_TIMEOUT", "工具执行超时"), async child => {
@@ -131,6 +138,7 @@ export async function executeTool(
   })
   if (signal?.aborted) throw cancelled()
   if (typeof value !== "string") throw new AgentError("TOOL_FAILED", "工具返回了不支持的结果类型")
-  onEvent?.({ type: "tool_end", step, callId, value, ms: performance.now() - start })
+  const discovery = tool.discoveryReport?.()
+  onEvent?.({ type: "tool_end", step, callId, value, ms: performance.now() - start, ...(discovery && { discovery }) })
   return value
 }

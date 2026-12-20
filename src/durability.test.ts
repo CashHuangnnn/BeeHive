@@ -202,6 +202,8 @@ async function storageTest() {
             { type: "tool_call", name: "get_time", callId: "clock", args: {} },
             { type: "tool_result", name: "get_time", callId: "clock", value: "12:00:00" },
           ] })
+          // 中途只查询了工具目录，不能清掉已经落库的有效证据，也不能形成待核对的业务回执。
+          if (!oversize) emit({ type: "tool_start", step: 2, callId: "discover", name: "tool_search", args: {} })
           if (oversize) save?.({ version: 1, profile: "general", deadline: now + 5000, step: 2, remainingCalls: 10,
             messages: [{ type: "user", text: "保".repeat(670_000) }] })
           return wait()

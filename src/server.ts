@@ -1,4 +1,5 @@
 import { ndjsonWriter, subscriberLimits } from "./ndjson"
+import { flashMode, searchLimits } from "./tool-search"
 import { streamLimits } from "./stream"
 import { semanticSummary } from "./compaction"
 import { withHistoryTools } from "./history-tools"
@@ -124,7 +125,7 @@ async function post(req: IncomingMessage, res: ServerResponse, log: Log, onlineM
         () => prepareTurn(data, session.chatKey, log, onlineModel, integrations, session,
           question => sessions.recall(memoryToken, question), sessions.historyAccess(session, req.headers["x-beehive-history"])),
         { question: data.question, mode: data.mode, model: data.model, tools: data.tools,
-          thinking: data.thinking, reasoningEffort: data.reasoningEffort, autoCompact: data.autoCompact })
+          thinking: data.thinking, reasoningEffort: data.reasoningEffort, autoCompact: data.autoCompact, toolSearchFlash: data.toolSearchFlash })
       return streamRun(res, run, after, true)
     }
     const run = session.find(data.runId, data.messageId)
@@ -232,7 +233,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, write: L
         providers, online: providers.some(p => p.configured), persistent: sessions.persistent,
         models: catalogModels, efforts, defaultModel, defaultEffort,
         transport: { stream: streamLimits, subscriber: subscriberLimits },
-        tools: describeTools(registry).map(t => ({ ...t, source: source(t.name) })),
+        toolSearch: { ...searchLimits, flash: flashMode(loadSetting("BEEHIVE_TOOL_SEARCH_FLASH")) },
+        tools: describeTools(registry).map(t => ({ ...t, source: source(t.name), ...(registry.get(t.name)?.deferred && { deferred: true }) })),
         cc06Unavailable: integrations.unavailable,
       }))
     } else if (

@@ -8,6 +8,7 @@ import { backoff, cancelled, withDeadline } from "./deadline"
 import { AgentError, ModelRejection, type RejectionReason } from "./errors"
 import { BudgetRejection, budgetNotice, checkWebBatch, skippedResults, type WebBudget, type WebEvidence } from "./web-recovery"
 import type { ToolResult } from "./recovery"
+import { SEARCH, TurnToolSearch, type DiscoveryOptions } from "./tool-search"
 import { TurnScheduler, turnLimits, type TurnLimits } from "./scheduler"
 import { describeTools, type Tool, type ToolCall, type ToolEvent, type ToolInfo, type ToolRegistry } from "./tools"
 export type { Tool } from "./tools"
@@ -72,7 +73,7 @@ export function validateReply(reply: Reply) {
 }
 
 export type LoopEvent =
-  | { type: "model_start"; step: number; disclosure?: Disclosure; messages: number; tools: string[]; phase?: ModelContext["phase"]; plainTextRepair?: boolean; context?: ContextReport }
+  | { type: "model_start"; step: number; deferred?: number; disclosure?: Disclosure; messages: number; tools: string[]; phase?: ModelContext["phase"]; plainTextRepair?: boolean; context?: ContextReport }
   | (Diagnostics & { type: "model_end"; step: number; ms: number; action: Reply["type"] | "rejected"; count?: number; code?: AgentError["code"] })
   | { type: "turn_degraded"; code: AgentError["code"] }
   | ToolEvent
@@ -87,6 +88,7 @@ export type BatchCheckpoint = {
 }
 
 type TurnOptions = {
+  discovery?: DiscoveryOptions
   disclosure?: DisclosurePlan
   compact?: CompactStep
   usageInput?: () => number | undefined
@@ -117,6 +119,11 @@ export async function runTurn(
   if (!Number.isSafeInteger(reserveMs) || reserveMs < 0 || reserveMs >= limits.timeoutMs) throw new RangeError("无效的回答预留时间")
   const history: Message[] = [...prior, { type: "user", text: question }]
   let priorSize = prior.length
+  if (options.discovery && tools.has(SEARCH)) throw new Error("工具名 tool_search 由宿主保留")
+  const discovery = options.discovery && new TurnToolSearch(question, options.discovery)
+  // 检索是本轮临时控制消息。保留同轮协议配对，不将短查询或加载状态带入归档及恢复。
+  const committed = () => history.slice(priorSize).filter(m => !discovery ||
+    !((m.type === "tool_call" || m.type === "tool_result") && m.name === SEARCH))
   let usedHistory = false, usedWeb = false
   let historySource = false
   const deadline = performance.now() + limits.timeoutMs
@@ -136,12 +143,16 @@ export async function runTurn(
       const closing = researchDone || next === "repair" || next === "final" || step === maxSteps ||
         (toolDeadline !== undefined && start >= toolDeadline)
       const eligible = closing ? new Map<string, Tool>() : scheduler.available()
-      const enabled = disclosedTools(eligible, disclosure, historySource)
+      const scoped = disclosedTools(eligible, disclosure, historySource)
       const correctingBudget = next === "correct" && correction === "budget"
-      for (const name of enabled.keys()) {
+      for (const name of scoped.keys()) {
         if ((usedHistory && isWebTool(name)) || (usedWeb && isHistoryTool(name)) ||
-            (correctingBudget && !isWebTool(name))) enabled.delete(name)
+            (correctingBudget && !isWebTool(name))) scoped.delete(name)
       }
+      // 先隔离能力范围，再为检索和真正调用各留一步及一次额度，最后一步只用于作答。
+      const canSearch = !correctingBudget && step + 2 <= maxSteps && scheduler.remainingCalls >= 2
+      const projectionTools = discovery?.project(scoped, canSearch, historySource)
+      const enabled = projectionTools?.visible ?? scoped
       const available = describeTools(enabled)
       const phase: ModelContext["phase"] = next === "repair" ? "repair" : !enabled.size ? "final" : next
       const capacity = { batchCapacity: enabled.size ? scheduler.batchCapacity : 0, remainingCalls: scheduler.remainingCalls }
@@ -186,12 +197,13 @@ export async function runTurn(
         const text = evidence?.fallback()
         if (!text) throw err
         onEvent?.({ type: "turn_degraded", code: err.code })
-        return [...history.slice(priorSize), { type: "answer", text }]
+        return [...committed(), { type: "answer", text }]
       }
       const input = projection?.input ?? history
       context.reference = projection?.reference
       onEvent?.({ type: "model_start", step, phase, messages: input.length, tools: available.map(t => t.name),
         ...(disclosure && { disclosure: disclosure.scope }),
+        ...(projectionTools && { deferred: projectionTools.deferred }),
         ...(projection && { context: projection.report }),
         ...(context.materials ? { plainTextRepair: true } : {}) })
       if (signal.aborted) throw cancelled()
@@ -208,13 +220,17 @@ export async function runTurn(
         calls = reply.type === "answer" ? [] : callsOf(reply)
         if (meta.finishReason === undefined) Object.assign(meta, counts(calls.map(c => c.name)), { textLength: reply.text?.length ?? 0 })
         validateReply(reply)
-        if (disclosure && !correctingBudget && !closing) rejectScopeConflict(calls, eligible, enabled)
+        if ((disclosure || discovery) && !correctingBudget && !closing && calls.length) {
+          const lookup = enabled.get(SEARCH)
+          const mixed = !!lookup && calls.length > 1 && calls.some(c => c.name === SEARCH)
+          rejectScopeConflict(calls, lookup ? new Map(eligible).set(SEARCH, lookup) : eligible, enabled, mixed)
+        }
         const requestsHistory = calls.some(call => isHistoryTool(call.name))
         const requestsWeb = calls.some(call => isWebTool(call.name))
         if ((requestsHistory && (requestsWeb || usedWeb)) || (requestsWeb && usedHistory)) {
           throw new AgentError("TOOL_DENIED", "历史查询和联网搜索需要分轮执行")
         }
-        if (reply.type !== "answer" && (phase === "repair" || evidence)) {
+        if (reply.type !== "answer" && (phase === "repair" || evidence || discovery)) {
           if (!enabled.size) throw new ModelRejection("INVALID_ANSWER", "tool_call_in_answer_only", "仅回答阶段仍在请求工具")
           if (evidence && web) checkWebBatch(calls, { ...web, ...capacity }, evidence, tools, enabled)
         }
@@ -294,12 +310,12 @@ export async function runTurn(
         }
         if (!text) throw err
         onEvent?.({ type: "turn_degraded", code: err.code })
-        return [...history.slice(priorSize), { type: "answer", text }]
+        return [...committed(), { type: "answer", text }]
       }
       options.context?.meter?.record(projection?.sample, options.usageInput?.())
       onEvent?.({ type: "model_end", step, ms: performance.now() - start, action: reply.type, count: calls.length, ...meta })
       if (signal.aborted) throw cancelled()
-      if (reply.type === "answer") return [...history.slice(priorSize), reply]
+      if (reply.type === "answer") return [...committed(), reply]
       if (step === maxSteps) break
       next = "normal"
       notice = undefined
@@ -311,8 +327,8 @@ export async function runTurn(
         ...(reply.reasoning !== undefined ? { reasoning: reply.reasoning } : {}) }
       history.push(toolReply(batch.calls, extra), ...(evidence ? evidence.collect(batch.results) : batch.results))
       // 只有整批调用和结果已配对、资料已筛选，才能从此处跳到只读的总结阶段。
-      if (!signal.aborted && options.checkpoint && batch.results.some(r => !r.error)) {
-        options.checkpoint({ step, remainingCalls: scheduler.remainingCalls, messages: history.slice(priorSize),
+      if (!signal.aborted && options.checkpoint && batch.results.some(r => !r.error && (!discovery || r.name !== SEARCH))) {
+        options.checkpoint({ step, remainingCalls: scheduler.remainingCalls, messages: committed(),
           materials: evidence?.materials(), stats: evidence?.stats(), web: evidence?.budget() })
       }
     }

@@ -28,6 +28,8 @@ export function calendarTools(now = () => new Date()) {
   return registerTools([
     {
       name: "get_time",
+      deferred: { group: "时钟与日历", keywords: ["当地时间", "几点", "现在", "时钟", "时差", "时区", "clock", "timezone"],
+        preload: ["几点", "当前时间", "现在时间", "现在的时间", "当地时间", "时区", "时差", "what time", "current time"] },
       policy: { kind: "read", parallel: true, deduplicate: true },
       description: "查询本机或指定时区的当前时间，返回 HH:mm:ss。",
       inputSchema: {
@@ -45,6 +47,8 @@ export function calendarTools(now = () => new Date()) {
     },
     {
       name: "get_weekday",
+      deferred: { group: "时钟与日历", keywords: ["星期", "周几", "礼拜", "日历", "day of week", "calendar"],
+        preload: ["星期", "周几", "礼拜", "day of the week", "day of week", "weekday"] },
       policy: { kind: "read", parallel: true, deduplicate: true },
       description: "查询指定公历日期是星期几。",
       inputSchema: {

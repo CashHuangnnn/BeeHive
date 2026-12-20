@@ -166,6 +166,9 @@ export function createChatModel(entry: Credential, options?: StreamOptions, send
     }
     const instructions: string[] = []
     if (context?.notice) instructions.push(context.notice)
+    if (tools.some(t => t.name === "tool_search")) {
+      instructions.push("已有合适工具就直接调用。缺少能力时单独用 tool_search 查找，下一步以实际提供的工具为准。查找没有执行业务，勿把检索结果当答案。")
+    }
     if (context?.disclosure === "history_unavailable") {
       instructions.push("本轮未启用历史查询和联网。只能参考已有对话，不要声称检索过历史。")
     }

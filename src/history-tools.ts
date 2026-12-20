@@ -68,6 +68,8 @@ export function withHistoryTools(base: ToolRegistry, access?: HistoryAccess): To
     },
   }, {
     name: "get_context_summary", policy: read, inputSchema: schemas.get_context_summary,
+    deferred: { group: "会话摘要", keywords: ["上下文", "历史摘要", "概括", "总结", "归档", "summary"],
+      preload: ["摘要", "总结", "概括", "summary"] },
     description: "查看已提交的会话摘要与来源序号范围，missing 为旧库缺失轮数。需要精确事实时再搜索或读取原文。",
     authorize: ({ session }) => { target(session) },
     async run({ session }) {
